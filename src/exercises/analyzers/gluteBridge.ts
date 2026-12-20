@@ -46,7 +46,7 @@ export function createGluteBridgeAnalyzer(): ExerciseAnalyzer {
     const k = landmarks[knee];
 
     const skTilt = calculateHorizontalTilt(s, k);
-    if (skTilt > 45) {
+    if (skTilt > 60) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Tư thế', value: 'Nằm ngửa' },
@@ -100,15 +100,15 @@ export function createGluteBridgeAnalyzer(): ExerciseAnalyzer {
         state = 'up';
         faultInCurrentRep = hasDanger;
         maxDeviationInAttempt = -90;
-      } else if (deviation <= -26 && maxDeviationInAttempt >= -23 && maxDeviationInAttempt <= -15) {
+      } else if (deviation <= -20 && maxDeviationInAttempt >= -19 && maxDeviationInAttempt <= -15) {
         coachingHint = 'Nâng hông cao thêm chút cho thẳng vai gối';
         coachingSpeech = 'Nâng hông cao thêm chút';
         maxDeviationInAttempt = -90;
         faultInCurrentRep = false;
-      } else if (deviation <= -26) {
+      } else if (deviation <= -20) {
         maxDeviationInAttempt = -90;
       }
-    } else if (state === 'up' && deviation <= -26) {
+    } else if (state === 'up' && deviation <= -20) {
       repIncrement = 1;
       cleanRep = !faultInCurrentRep && !hasDanger;
       state = 'down';

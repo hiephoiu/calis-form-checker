@@ -69,7 +69,7 @@ export function createSidePlankAnalyzer(): ExerciseAnalyzer {
     const hPt = hipPair.point;
     const dPt = distalPair.point;
 
-    if (calculateHorizontalTilt(sPt, dPt) > 42) {
+    if (calculateHorizontalTilt(sPt, dPt) > 58) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Tư thế', value: 'Nằm nghiêng' },

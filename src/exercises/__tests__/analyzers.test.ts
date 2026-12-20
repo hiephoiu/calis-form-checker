@@ -463,4 +463,51 @@ describe('exercise analyzers', () => {
     expect(bdHighRes.status).toBe('danger');
     expect(bdHighRes.issues.some((i) => i.code === 'leg_too_high')).toBe(true);
   });
+
+  it('catches diagonal 45° push-up via shoulder drop and keeps chin-up active when shoulder passes wrist', () => {
+    // 1. Diagonal 45° push-up: elbow stays ~125° (above 115° threshold),
+    //    but shoulder drops from y=0.45 (gap 0.35) to y=0.61 (gap 0.19, dropRatio = 45.7% >= 36%)
+    const pushup = createPushupAnalyzer();
+    const makeDiag = (shoulderY: number, elbowX: number, elbowY: number) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, 0.3, shoulderY);
+      setPt(p, LM.LEFT_ELBOW, elbowX, elbowY);
+      setPt(p, LM.LEFT_WRIST, 0.3, 0.8);
+      setPt(p, LM.LEFT_HIP, 0.55, shoulderY);
+      setPt(p, LM.LEFT_ANKLE, 0.8, shoulderY);
+      return p;
+    };
+    pushup.analyze(makeDiag(0.45, 0.3, 0.63), 0.033);
+    const mid = pushup.analyze(makeDiag(0.61, 0.37, 0.7), 0.033);
+    expect(mid.status).toBe('good');
+    expect((mid.repProgress ?? 0)).toBeGreaterThanOrEqual(0.99);
+    const top = pushup.analyze(makeDiag(0.45, 0.3, 0.63), 0.033);
+    expect(top.repIncrement).toBe(1);
+    expect(top.cleanRep).toBe(true);
+
+    // 2. Chin-up where shoulder rises ABOVE wrist (s.y=0.22 < w.y=0.28, w.y < h.y=0.58)
+    const chinup = createChinupAnalyzer();
+    const cuBottom = makeEmptyPose(0.1);
+    setPt(cuBottom, LM.LEFT_EAR, 0.5, 0.25);
+    setPt(cuBottom, LM.LEFT_SHOULDER, 0.5, 0.38);
+    setPt(cuBottom, LM.LEFT_ELBOW, 0.52, 0.28);
+    setPt(cuBottom, LM.LEFT_WRIST, 0.5, 0.16);
+    setPt(cuBottom, LM.LEFT_HIP, 0.5, 0.68);
+    setPt(cuBottom, LM.LEFT_KNEE, 0.5, 0.92);
+
+    const cuTop = makeEmptyPose(0.1);
+    setPt(cuTop, LM.LEFT_EAR, 0.5, 0.1);
+    setPt(cuTop, LM.LEFT_SHOULDER, 0.5, 0.22); // above wrist!
+    setPt(cuTop, LM.LEFT_ELBOW, 0.62, 0.38);
+    setPt(cuTop, LM.LEFT_WRIST, 0.5, 0.28); // still well above hip (0.58)
+    setPt(cuTop, LM.LEFT_HIP, 0.5, 0.58);
+    setPt(cuTop, LM.LEFT_KNEE, 0.5, 0.84);
+
+    chinup.analyze(cuBottom, 0.033);
+    const cuTopRes = chinup.analyze(cuTop, 0.033);
+    expect(cuTopRes.status).toBe('good');
+    const cuDone = chinup.analyze(cuBottom, 0.033);
+    expect(cuDone.repIncrement).toBe(1);
+    expect(cuDone.cleanRep).toBe(true);
+  });
 });

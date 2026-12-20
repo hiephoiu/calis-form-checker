@@ -39,7 +39,7 @@ export function createPlankAnalyzer(): ExerciseAnalyzer {
     const d = landmarks[distalIdx];
 
     const bodyTilt = calculateHorizontalTilt(s, d);
-    if (bodyTilt > 38) {
+    if (bodyTilt > 58) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Tư thế', value: 'Nằm ngang' },

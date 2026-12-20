@@ -40,11 +40,42 @@ class FeedbackAudioEngine {
   private lastCoachingMs = 0;
   private lastOutOfFrameMs = 0;
   private speechUnlocked = false;
+  private cachedVoices: SpeechSynthesisVoice[] = [];
+  private speechTimer: number | null = null;
+  private voicesListenerAttached = false;
 
   private readonly persistenceMs = 800;
   private readonly cooldownMs = 3500;
   private readonly coachingCooldownMs = 4000;
   private readonly outOfFrameCooldownMs = 6000;
+
+  constructor() {
+    this.attachVoicesListener();
+  }
+
+  private attachVoicesListener(): void {
+    if (
+      this.voicesListenerAttached ||
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window)
+    ) {
+      return;
+    }
+    this.voicesListenerAttached = true;
+    const refreshVoices = () => {
+      try {
+        this.cachedVoices = window.speechSynthesis.getVoices();
+      } catch {
+        // Ignore on restricted environments
+      }
+    };
+    refreshVoices();
+    try {
+      window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
+    } catch {
+      // Fallback for older WebKit
+    }
+  }
 
   setMode(mode: AudioMode): void {
     this.mode = mode;
@@ -57,12 +88,24 @@ class FeedbackAudioEngine {
     return this.mode;
   }
 
+  private resumeAudio(): void {
+    if (!this.ctx) return;
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {
+        // Ignore browser autoplay rejection outside user gesture
+      });
+    }
+  }
+
   /**
    * Must be called inside a user gesture handler (button click) so iOS Safari
-   * unlocks both Web Audio API playback and SpeechSynthesis.
+   * unlocks both Web Audio API playback and SpeechSynthesis. Also safe to re-call
+   * right after `getUserMedia` resolves in case iOS re-suspended AudioContext.
    */
   unlockAudio(): void {
     if (typeof window === 'undefined') return;
+    this.attachVoicesListener();
+
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -71,19 +114,31 @@ class FeedbackAudioEngine {
         this.ctx = new AudioCtx();
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {
-        // Ignore browser autoplay rejection outside user gesture
-      });
+
+    this.resumeAudio();
+
+    // Play a 1-sample silent buffer to genuinely unlock Web Audio on iOS WebKit
+    if (this.ctx) {
+      try {
+        const buffer = this.ctx.createBuffer(1, 1, 22050);
+        const source = this.ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(this.ctx.destination);
+        source.start(0);
+      } catch {
+        // Ignore if context cannot start yet
+      }
     }
 
+    // Prime SpeechSynthesis with a non-empty space character (iOS ignores '')
     if (!this.speechUnlocked && 'speechSynthesis' in window) {
       try {
-        const primer = new SpeechSynthesisUtterance('');
-        primer.volume = 0;
+        const primer = new SpeechSynthesisUtterance(' ');
+        primer.volume = 0.01;
+        primer.rate = 2;
         primer.lang = 'vi-VN';
         window.speechSynthesis.speak(primer);
-        window.speechSynthesis.resume();
+        window.speechSynthesis.resume?.();
         this.speechUnlocked = true;
       } catch {
         // Ignore on restricted browsers
@@ -95,11 +150,12 @@ class FeedbackAudioEngine {
     freq: number,
     durationSec: number,
     type: OscillatorType = 'sine',
-    gainPeak = 0.16,
+    gainPeak = 0.18,
     startOffsetSec = 0
   ): void {
-    if (this.mode === 'muted') return;
-    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (this.mode === 'muted' || !this.ctx) return;
+    this.resumeAudio();
+    if (this.ctx.state !== 'running') return;
 
     const now = this.ctx.currentTime + startOffsetSec;
     const osc = this.ctx.createOscillator();
@@ -119,27 +175,27 @@ class FeedbackAudioEngine {
 
   playRepChime(clean = true): void {
     if (clean) {
-      this.playTone(587.33, 0.11, 'sine', 0.15, 0);
-      this.playTone(880, 0.16, 'sine', 0.15, 0.09);
+      this.playTone(587.33, 0.11, 'sine', 0.16, 0);
+      this.playTone(880, 0.16, 'sine', 0.16, 0.09);
     } else {
-      this.playTone(440, 0.12, 'triangle', 0.13, 0);
-      this.playTone(392, 0.16, 'triangle', 0.13, 0.1);
+      this.playTone(440, 0.12, 'triangle', 0.14, 0);
+      this.playTone(392, 0.16, 'triangle', 0.14, 0.1);
     }
   }
 
   playWarningBeep(severity: 'warning' | 'danger' = 'danger'): void {
     if (severity === 'danger') {
-      this.playTone(320, 0.12, 'sawtooth', 0.12, 0);
-      this.playTone(240, 0.18, 'sawtooth', 0.13, 0.14);
+      this.playTone(320, 0.12, 'sawtooth', 0.13, 0);
+      this.playTone(240, 0.18, 'sawtooth', 0.14, 0.14);
     } else {
-      this.playTone(520, 0.14, 'triangle', 0.11, 0);
+      this.playTone(520, 0.14, 'triangle', 0.12, 0);
     }
   }
 
   playTimerDone(): void {
-    this.playTone(659.25, 0.14, 'sine', 0.16, 0);
-    this.playTone(783.99, 0.14, 'sine', 0.16, 0.15);
-    this.playTone(1046.5, 0.28, 'sine', 0.18, 0.3);
+    this.playTone(659.25, 0.14, 'sine', 0.17, 0);
+    this.playTone(783.99, 0.14, 'sine', 0.17, 0.15);
+    this.playTone(1046.5, 0.28, 'sine', 0.19, 0.3);
   }
 
   speak(text: string, interrupt = true): void {
@@ -148,28 +204,59 @@ class FeedbackAudioEngine {
 
     try {
       const synth = window.speechSynthesis;
-      if (interrupt) {
-        synth.cancel();
+      if (this.speechTimer !== null) {
+        window.clearTimeout(this.speechTimer);
+        this.speechTimer = null;
       }
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = 'vi-VN';
-      utter.rate = 1.06;
-      utter.pitch = 1.0;
 
-      const voices = synth.getVoices();
-      const viVoice = voices.find((v) => v.lang.toLowerCase().startsWith('vi'));
-      if (viVoice) {
-        utter.voice = viVoice;
+      const dispatch = () => {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'vi-VN';
+        utter.rate = 1.05;
+        utter.pitch = 1.0;
+
+        const voices =
+          this.cachedVoices.length > 0 ? this.cachedVoices : synth.getVoices();
+        const viVoice = voices.find((v) => v.lang.toLowerCase().startsWith('vi'));
+        if (viVoice) {
+          utter.voice = viVoice;
+        }
+        synth.resume?.();
+        synth.speak(utter);
+      };
+
+      // Avoid iOS WebKit bug where calling cancel() immediately before speak()
+      // silently drops the new utterance.
+      if (interrupt && (synth.speaking || synth.pending)) {
+        synth.cancel();
+        this.speechTimer = window.setTimeout(() => {
+          this.speechTimer = null;
+          dispatch();
+        }, 70);
+      } else {
+        dispatch();
       }
-      synth.speak(utter);
     } catch {
       // Gracefully ignore speech synthesis errors on restricted browsers
     }
   }
 
+  /**
+   * 1-tap audio check so the user can confirm iPhone speaker / mute switch /
+   * Bluetooth earbuds before stepping back from the camera.
+   */
+  testSound(): void {
+    if (this.mode === 'muted') {
+      this.mode = 'voice-beep';
+    }
+    this.unlockAudio();
+    this.playRepChime(true);
+    this.speak('Loa đã bật, sẵn sàng tập', true);
+  }
+
   announceStart(exerciseName: string, shortSetup: string): void {
     if (this.mode === 'muted') return;
-    this.playTone(523.25, 0.12, 'sine', 0.13, 0);
+    this.playTone(523.25, 0.12, 'sine', 0.15, 0);
     if (this.mode === 'voice-beep') {
       this.speak(`Bắt đầu ${exerciseName}. ${shortSetup}`, true);
     }
@@ -184,7 +271,7 @@ class FeedbackAudioEngine {
   }
 
   announceHoldMilestone(seconds: number): void {
-    this.playTone(783.99, 0.12, 'sine', 0.14, 0);
+    this.playTone(783.99, 0.12, 'sine', 0.15, 0);
     if (this.mode === 'voice-beep') {
       this.speak(`${seconds} giây`, false);
     }
@@ -192,8 +279,8 @@ class FeedbackAudioEngine {
 
   announceInFrame(): void {
     if (this.mode === 'muted') return;
-    this.playTone(659.25, 0.1, 'sine', 0.14, 0);
-    this.playTone(987.77, 0.14, 'sine', 0.14, 0.09);
+    this.playTone(659.25, 0.1, 'sine', 0.15, 0);
+    this.playTone(987.77, 0.14, 'sine', 0.15, 0.09);
     if (this.mode === 'voice-beep') {
       this.speak('Đã thấy người, bắt đầu tập', true);
     }
@@ -210,8 +297,14 @@ class FeedbackAudioEngine {
   }
 
   stopSpeech(): void {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (typeof window !== 'undefined') {
+      if (this.speechTimer !== null) {
+        window.clearTimeout(this.speechTimer);
+        this.speechTimer = null;
+      }
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     }
   }
 

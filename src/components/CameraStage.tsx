@@ -459,6 +459,8 @@ export function CameraStage({
         streamRef.current = stream;
         video.srcObject = stream;
         await video.play();
+        // Re-unlock AudioContext because iOS Safari may suspend it during getUserMedia
+        feedbackAudio.unlockAudio();
 
         // Automatically select the widest available field of view (helps in small rooms)
         try {
@@ -671,6 +673,19 @@ export function CameraStage({
         </button>
 
         <button
+          onClick={() => {
+            if (audioMode === 'muted') {
+              onAudioModeChange('voice-beep');
+            }
+            feedbackAudio.testSound();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2.5 text-sm font-medium text-sky-200 transition hover:bg-sky-500/25"
+        >
+          <Volume2 className="h-4 w-4" />
+          Thử loa
+        </button>
+
+        <button
           onClick={resetCounters}
           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700"
           title="Đặt lại bộ đếm"
@@ -772,6 +787,9 @@ export function CameraStage({
                 </div>
                 <p className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-[11px] text-slate-400">
                   Tự mở Toàn màn hình trên điện thoại • AI chạy 100% trên máy
+                </p>
+                <p className="max-w-md text-[11px] text-amber-300/90">
+                  iPhone: nhớ tắt cần gạt im lặng bên hông máy để nghe tiếng bíp & giọng đọc.
                 </p>
               </>
             )}

@@ -51,8 +51,9 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
     const k = landmarks[knee];
 
     const torsoLean = calculateVerticalLean(s, h);
-    const handsAboveShoulders = w.y < s.y + 0.05;
-    if (torsoLean > 40 || !handsAboveShoulders) {
+    // Keep tracking active even when shoulders rise above wrists at the top of a chin-up
+    const handsAboveHips = w.y < h.y;
+    if (torsoLean > 45 || !handsAboveHips) {
       prevHipX = h.x;
       return {
         status: 'setup',
@@ -70,7 +71,7 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
 
     const elbowAngle = calculateAngle(s, e, w);
     const hipAngle = calculateAngle(s, h, k);
-    const repProgress = clamp01((150 - elbowAngle) / (150 - 85));
+    const repProgress = clamp01((150 - elbowAngle) / (150 - 95));
     const issues: FormIssue[] = [];
 
     const hipSpeedX = prevHipX !== null && dtSec > 0.005 ? Math.abs(h.x - prevHipX) / dtSec : 0;
@@ -120,11 +121,11 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
       if (elbowAngle < minElbowInAttempt) {
         minElbowInAttempt = elbowAngle;
       }
-      if (elbowAngle <= 85) {
+      if (elbowAngle <= 95) {
         state = 'up';
         faultInCurrentRep = hasDanger;
         minElbowInAttempt = 180;
-      } else if (elbowAngle >= 142 && minElbowInAttempt >= 86 && minElbowInAttempt <= 120) {
+      } else if (elbowAngle >= 142 && minElbowInAttempt >= 96 && minElbowInAttempt <= 125) {
         coachingHint = 'Kéo cằm cao thêm chút nữa';
         coachingSpeech = 'Kéo cao thêm chút';
         minElbowInAttempt = 180;

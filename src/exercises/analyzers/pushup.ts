@@ -16,12 +16,14 @@ function clamp01(v: number): number {
 export function createPushupAnalyzer(): ExerciseAnalyzer {
   let state: 'up' | 'down' = 'up';
   let faultInCurrentRep = false;
-  let minElbowInAttempt = 180;
+  let topGapBaseline = 0;
+  let maxProgressInAttempt = 0;
 
   const reset = () => {
     state = 'up';
     faultInCurrentRep = false;
-    minElbowInAttempt = 180;
+    topGapBaseline = 0;
+    maxProgressInAttempt = 0;
   };
 
   const analyze = (landmarks: PoseLandmark[], _dtSec: number): AnalyzerFrameResult => {
@@ -44,20 +46,20 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
         holdActive: false,
         phase: 'setup',
         visibilityOk: false,
-        setupHint: 'Chưa thấy đủ vai – hông – gối. Đặt máy cách 1–1.5m góc ngang 90°.',
+        setupHint: 'Chưa thấy đủ vai – hông – gối. Đặt máy cách 1–1.5m góc ngang hoặc chéo 45°.',
       };
     }
 
     const distalIdx = useAnkle ? ankle : knee;
-
     const s = landmarks[shoulder];
     const e = landmarks[elbow];
     const w = landmarks[wrist];
     const h = landmarks[hip];
     const d = landmarks[distalIdx];
 
+    // Relaxed to 60° so phones placed on a chair/bed or at 45° diagonal angles work cleanly
     const bodyTilt = calculateHorizontalTilt(s, d);
-    if (bodyTilt > 45) {
+    if (bodyTilt > 60) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Tư thế', value: 'Vào vị trí' },
@@ -68,13 +70,29 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
         holdActive: false,
         phase: 'setup',
         visibilityOk: true,
-        setupHint: 'Hãy vào tư thế chống tay hít đất ngang màn hình để bắt đầu đếm.',
+        setupHint: 'Hãy vào tư thế chống tay hít đất (góc ngang 90° hoặc chéo 45°) để bắt đầu đếm.',
       };
     }
 
     const elbowAngle = calculateAngle(s, e, w);
     const bodyDeviation = calculateSignedBodyDeviation(s, h, d);
-    const repProgress = clamp01((155 - elbowAngle) / (155 - 105));
+
+    // Hybrid rep detection: combines elbow bend AND shoulder-to-wrist vertical drop
+    // so push-ups are caught reliably even at 45° front-diagonal angles where the forearm foreshortens.
+    const currentGap = Math.max(0, w.y - s.y);
+    if (state === 'up' && elbowAngle >= 145 && currentGap > 0.06) {
+      topGapBaseline =
+        topGapBaseline === 0
+          ? currentGap
+          : topGapBaseline * 0.85 + currentGap * 0.15;
+    }
+
+    const dropRatio =
+      topGapBaseline > 0.06 ? clamp01(1 - currentGap / topGapBaseline) : 0;
+    const elbowProgress = clamp01((150 - elbowAngle) / (150 - 115));
+    const dropProgress = clamp01(dropRatio / 0.36);
+    const repProgress = Math.max(elbowProgress, dropProgress);
+
     const issues: FormIssue[] = [];
 
     if (bodyDeviation < -12) {
@@ -112,30 +130,38 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
     let coachingHint: string | undefined;
     let coachingSpeech: string | undefined;
 
+    const reachedBottom = elbowAngle <= 115 || dropRatio >= 0.36;
+    const backAtTop = elbowAngle >= 145 && dropRatio <= 0.2;
+
     if (state === 'up') {
-      if (elbowAngle < minElbowInAttempt) {
-        minElbowInAttempt = elbowAngle;
+      if (repProgress > maxProgressInAttempt) {
+        maxProgressInAttempt = repProgress;
       }
-      if (elbowAngle <= 105) {
+      if (reachedBottom) {
         state = 'down';
         faultInCurrentRep = hasDanger;
-        minElbowInAttempt = 180;
-      } else if (elbowAngle >= 148 && minElbowInAttempt >= 106 && minElbowInAttempt <= 132) {
+        maxProgressInAttempt = 0;
+      } else if (
+        elbowAngle >= 145 &&
+        dropRatio <= 0.15 &&
+        maxProgressInAttempt >= 0.45 &&
+        maxProgressInAttempt < 0.98
+      ) {
         coachingHint = 'Chưa đủ sâu — hạ ngực thấp thêm chút';
         coachingSpeech = 'Xuống sâu thêm chút';
-        minElbowInAttempt = 180;
+        maxProgressInAttempt = 0;
         faultInCurrentRep = false;
-      } else if (hasDanger && elbowAngle < 148) {
+      } else if (hasDanger && !backAtTop) {
         faultInCurrentRep = true;
-      } else if (elbowAngle >= 148) {
-        minElbowInAttempt = 180;
+      } else if (backAtTop) {
+        maxProgressInAttempt = 0;
       }
-    } else if (state === 'down' && elbowAngle >= 148) {
+    } else if (state === 'down' && backAtTop) {
       repIncrement = 1;
       cleanRep = !faultInCurrentRep && !hasDanger;
       state = 'up';
       faultInCurrentRep = false;
-      minElbowInAttempt = 180;
+      maxProgressInAttempt = 0;
     }
 
     const status = hasDanger ? 'danger' : hasWarning ? 'warning' : 'good';

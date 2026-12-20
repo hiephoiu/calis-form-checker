@@ -28,7 +28,7 @@ export const AI_EXERCISES: ExerciseDefinition[] = [
     category: 'push',
     equipment: 'bodyweight',
     mode: 'ai-camera',
-    cameraAngle: 'Góc ngang 90°, cách 1–1.5m (Vai–Hông–Gối)',
+    cameraAngle: 'Góc ngang 90° hoặc chéo 45°, cách 1–1.5m',
     l4l5Warning: 'Khóa mông + bụng như tấm ván. Đừng để võng thắt lưng khi mệt.',
     defaultSets: 4,
     defaultTarget: 10,

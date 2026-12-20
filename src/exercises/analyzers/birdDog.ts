@@ -75,7 +75,7 @@ export function createBirdDogAnalyzer(): ExerciseAnalyzer {
 
     // Quadruped guard: torso should be roughly horizontal
     const torsoTilt = calculateHorizontalTilt(s, h);
-    if (torsoTilt > 40) {
+    if (torsoTilt > 58) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Tư thế', value: 'Chống 4 điểm' },
