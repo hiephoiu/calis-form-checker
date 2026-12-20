@@ -2,15 +2,47 @@ import type { FormIssue } from '../exercises/types';
 
 export type AudioMode = 'voice-beep' | 'beep-only' | 'muted';
 
+const ONES = ['', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'];
+
+export function numberToVietnamese(n: number): string {
+  const num = Math.floor(Math.max(0, n));
+  if (num === 0) return 'Không';
+  if (num < 10) return capitalize(ONES[num]);
+  if (num === 10) return 'Mười';
+  if (num < 20) {
+    const unit = num % 10;
+    if (unit === 5) return 'Mười lăm';
+    return `Mười ${ONES[unit]}`;
+  }
+  if (num < 100) {
+    const tens = Math.floor(num / 10);
+    const unit = num % 10;
+    const prefix = `${capitalize(ONES[tens])} mươi`;
+    if (unit === 0) return prefix;
+    if (unit === 1) return `${prefix} mốt`;
+    if (unit === 4) return `${prefix} tư`;
+    if (unit === 5) return `${prefix} lăm`;
+    return `${prefix} ${ONES[unit]}`;
+  }
+  return String(num);
+}
+
+function capitalize(s: string): string {
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+}
+
 class FeedbackAudioEngine {
   private ctx: AudioContext | null = null;
   private mode: AudioMode = 'voice-beep';
   private activeIssueCode: string | null = null;
   private activeIssueStartMs = 0;
   private lastAlertMs = 0;
+  private lastCoachingMs = 0;
+  private speechUnlocked = false;
 
   private readonly persistenceMs = 800;
   private readonly cooldownMs = 3500;
+  private readonly coachingCooldownMs = 4000;
 
   setMode(mode: AudioMode): void {
     this.mode = mode;
@@ -25,7 +57,7 @@ class FeedbackAudioEngine {
 
   /**
    * Must be called inside a user gesture handler (button click) so iOS Safari
-   * unlocks Web Audio API playback.
+   * unlocks both Web Audio API playback and SpeechSynthesis.
    */
   unlockAudio(): void {
     if (typeof window === 'undefined') return;
@@ -41,6 +73,19 @@ class FeedbackAudioEngine {
       this.ctx.resume().catch(() => {
         // Ignore browser autoplay rejection outside user gesture
       });
+    }
+
+    if (!this.speechUnlocked && 'speechSynthesis' in window) {
+      try {
+        const primer = new SpeechSynthesisUtterance('');
+        primer.volume = 0;
+        primer.lang = 'vi-VN';
+        window.speechSynthesis.speak(primer);
+        window.speechSynthesis.resume();
+        this.speechUnlocked = true;
+      } catch {
+        // Ignore on restricted browsers
+      }
     }
   }
 
@@ -72,18 +117,18 @@ class FeedbackAudioEngine {
 
   playRepChime(clean = true): void {
     if (clean) {
-      this.playTone(587.33, 0.11, 'sine', 0.14, 0);
-      this.playTone(880, 0.16, 'sine', 0.14, 0.09);
+      this.playTone(587.33, 0.11, 'sine', 0.15, 0);
+      this.playTone(880, 0.16, 'sine', 0.15, 0.09);
     } else {
-      this.playTone(440, 0.12, 'triangle', 0.12, 0);
-      this.playTone(392, 0.16, 'triangle', 0.12, 0.1);
+      this.playTone(440, 0.12, 'triangle', 0.13, 0);
+      this.playTone(392, 0.16, 'triangle', 0.13, 0.1);
     }
   }
 
   playWarningBeep(severity: 'warning' | 'danger' = 'danger'): void {
     if (severity === 'danger') {
-      this.playTone(320, 0.12, 'sawtooth', 0.11, 0);
-      this.playTone(240, 0.18, 'sawtooth', 0.12, 0.14);
+      this.playTone(320, 0.12, 'sawtooth', 0.12, 0);
+      this.playTone(240, 0.18, 'sawtooth', 0.13, 0.14);
     } else {
       this.playTone(520, 0.14, 'triangle', 0.11, 0);
     }
@@ -95,16 +140,18 @@ class FeedbackAudioEngine {
     this.playTone(1046.5, 0.28, 'sine', 0.18, 0.3);
   }
 
-  speak(text: string): void {
+  speak(text: string, interrupt = true): void {
     if (this.mode !== 'voice-beep') return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
     try {
       const synth = window.speechSynthesis;
-      synth.cancel();
+      if (interrupt) {
+        synth.cancel();
+      }
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'vi-VN';
-      utter.rate = 1.05;
+      utter.rate = 1.06;
       utter.pitch = 1.0;
 
       const voices = synth.getVoices();
@@ -115,6 +162,29 @@ class FeedbackAudioEngine {
       synth.speak(utter);
     } catch {
       // Gracefully ignore speech synthesis errors on restricted browsers
+    }
+  }
+
+  announceStart(exerciseName: string, shortSetup: string): void {
+    if (this.mode === 'muted') return;
+    this.playTone(523.25, 0.12, 'sine', 0.13, 0);
+    if (this.mode === 'voice-beep') {
+      this.speak(`Bắt đầu ${exerciseName}. ${shortSetup}`, true);
+    }
+  }
+
+  announceRep(repNumber: number, clean: boolean): void {
+    this.playRepChime(clean);
+    if (this.mode === 'voice-beep') {
+      const word = numberToVietnamese(repNumber);
+      this.speak(clean ? word : `${word}, chú ý lưng`, true);
+    }
+  }
+
+  announceHoldMilestone(seconds: number): void {
+    this.playTone(783.99, 0.12, 'sine', 0.14, 0);
+    if (this.mode === 'voice-beep') {
+      this.speak(`${seconds} giây`, false);
     }
   }
 
@@ -129,20 +199,19 @@ class FeedbackAudioEngine {
    * Only fires beep/voice after the same issue persists >= 800ms,
    * and enforces a 3.5s cooldown between alerts.
    */
-  processIssues(issues: FormIssue[], nowMs = performance.now()): void {
+  processIssues(issues: FormIssue[], nowMs = performance.now()): boolean {
     if (this.mode === 'muted' || issues.length === 0) {
       this.activeIssueCode = null;
       this.activeIssueStartMs = 0;
-      return;
+      return false;
     }
 
-    // Prioritize danger issues over warnings
     const primary = issues.find((i) => i.severity === 'danger') ?? issues[0];
 
     if (this.activeIssueCode !== primary.code) {
       this.activeIssueCode = primary.code;
       this.activeIssueStartMs = nowMs;
-      return;
+      return false;
     }
 
     const persistedMs = nowMs - this.activeIssueStartMs;
@@ -152,14 +221,31 @@ class FeedbackAudioEngine {
       this.lastAlertMs = nowMs;
       this.playWarningBeep(primary.severity);
       if (this.mode === 'voice-beep') {
-        this.speak(primary.speech);
+        this.speak(primary.speech, true);
       }
+      return true;
     }
+    return false;
+  }
+
+  /**
+   * Speaks shallow-rep or posture coaching cues with a 4s cooldown.
+   * Never interrupts active danger alerts.
+   */
+  processCoaching(speech: string | undefined, nowMs = performance.now()): void {
+    if (!speech || this.mode !== 'voice-beep') return;
+    if (this.activeIssueCode !== null) return;
+    if (nowMs - this.lastCoachingMs < this.coachingCooldownMs) return;
+    if (nowMs - this.lastAlertMs < 1500) return;
+
+    this.lastCoachingMs = nowMs;
+    this.speak(speech, false);
   }
 
   resetTracking(): void {
     this.activeIssueCode = null;
     this.activeIssueStartMs = 0;
+    this.lastCoachingMs = 0;
   }
 }
 

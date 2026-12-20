@@ -39,6 +39,12 @@ export interface AnalyzerFrameResult {
   phase: string;
   visibilityOk: boolean;
   setupHint?: string;
+  /** 0..1 progress from starting position (0) to valid target depth/peak (1) */
+  repProgress?: number;
+  /** Short on-screen coaching message (e.g. why a shallow rep was not counted) */
+  coachingHint?: string;
+  /** Short Vietnamese spoken coaching cue */
+  coachingSpeech?: string;
 }
 
 export interface ExerciseAnalyzer {

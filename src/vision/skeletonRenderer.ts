@@ -11,8 +11,8 @@ const STATUS_COLORS = {
 } as const;
 
 /**
- * Draws the pose skeleton, highlights faulty segments, and renders upright
- * angle badges even when the video canvas is mirrored for the front camera.
+ * Draws the pose skeleton with bold, high-contrast strokes and larger angle badges
+ * readable from 2–3 meters away on a mobile screen.
  */
 export function drawPoseOverlay(
   ctx: CanvasRenderingContext2D,
@@ -28,7 +28,6 @@ export function drawPoseOverlay(
   const mapX = (x: number) => (mirrored ? (1 - x) * width : x * width);
   const mapY = (y: number) => y * height;
 
-  // Build lookup of fault-highlighted bone pairs
   const dangerPairs = new Set<string>();
   const warningPairs = new Set<string>();
   for (const issue of result.issues) {
@@ -48,7 +47,6 @@ export function drawPoseOverlay(
 
   const baseColor = STATUS_COLORS[result.status];
 
-  // Draw bones
   ctx.lineCap = 'round';
   for (const [a, b] of SKELETON_CONNECTIONS) {
     const la = landmarks[a];
@@ -66,17 +64,17 @@ export function drawPoseOverlay(
 
     if (isDanger) {
       ctx.strokeStyle = '#EF4444';
-      ctx.lineWidth = 7;
+      ctx.lineWidth = 9;
       ctx.shadowColor = '#EF4444';
-      ctx.shadowBlur = 14;
+      ctx.shadowBlur = 18;
     } else if (isWarning) {
       ctx.strokeStyle = '#F59E0B';
-      ctx.lineWidth = 6;
+      ctx.lineWidth = 7;
       ctx.shadowColor = '#F59E0B';
-      ctx.shadowBlur = 10;
+      ctx.shadowBlur = 12;
     } else {
       ctx.strokeStyle = baseColor;
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = 5;
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
     }
@@ -84,7 +82,6 @@ export function drawPoseOverlay(
   }
   ctx.shadowBlur = 0;
 
-  // Draw joints
   for (let i = 7; i <= 28; i++) {
     const lm = landmarks[i];
     if (!lm || getVisibility(lm) < 0.35) continue;
@@ -92,16 +89,16 @@ export function drawPoseOverlay(
     const cx = mapX(lm.x);
     const cy = mapY(lm.y);
     ctx.beginPath();
-    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 6, 0, Math.PI * 2);
     ctx.fillStyle = '#0F172A';
     ctx.fill();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.5;
     ctx.strokeStyle = '#F8FAFC';
     ctx.stroke();
   }
 
-  // Draw floating angle badges (always upright, never mirrored!)
-  ctx.font = '600 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+  // Upright, distance-readable angle badges (never mirrored)
+  ctx.font = '700 16px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -109,28 +106,28 @@ export function drawPoseOverlay(
     const lm = landmarks[badge.jointIndex];
     if (!lm || getVisibility(lm) < 0.4) continue;
     const x = mapX(lm.x);
-    const y = mapY(lm.y) - 18;
+    const y = mapY(lm.y) - 24;
     const text = `${Math.round(badge.degrees)}°`;
-    const padX = 7;
+    const padX = 9;
     const tw = ctx.measureText(text).width;
     const bw = tw + padX * 2;
-    const bh = 22;
+    const bh = 28;
 
-    const clampedX = Math.max(bw / 2 + 4, Math.min(width - bw / 2 - 4, x));
-    const clampedY = Math.max(bh / 2 + 4, Math.min(height - bh / 2 - 4, y));
+    const clampedX = Math.max(bw / 2 + 6, Math.min(width - bw / 2 - 6, x));
+    const clampedY = Math.max(bh / 2 + 6, Math.min(height - bh / 2 - 6, y));
 
     ctx.fillStyle =
       badge.severity === 'danger'
-        ? 'rgba(220, 38, 38, 0.92)'
+        ? 'rgba(220, 38, 38, 0.95)'
         : badge.severity === 'warning'
-          ? 'rgba(217, 119, 6, 0.92)'
-          : 'rgba(15, 23, 42, 0.82)';
+          ? 'rgba(217, 119, 6, 0.95)'
+          : 'rgba(15, 23, 42, 0.88)';
 
-    roundRect(ctx, clampedX - bw / 2, clampedY - bh / 2, bw, bh, 6);
+    roundRect(ctx, clampedX - bw / 2, clampedY - bh / 2, bw, bh, 8);
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
 
     ctx.fillStyle = '#FFFFFF';

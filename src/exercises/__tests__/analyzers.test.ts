@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { numberToVietnamese } from '../../audio/feedbackEngine';
 import type { PoseLandmark } from '../../vision/geometry';
 import { LM } from '../../vision/landmarks';
 import { createBirdDogAnalyzer } from '../analyzers/birdDog';
@@ -329,5 +330,61 @@ describe('exercise analyzers', () => {
     expect(kneeGood.status).toBe('good');
     expect(kneeGood.holdActive).toBe(true);
     expect(kneeGood.primaryMetric.label).toBe('Lệch (Plank gối)');
+  });
+
+  it('emits repProgress and shallow-rep coaching hint without counting incomplete reps', () => {
+    // Push-up shallow dip (~120° elbow) -> return up (>= 148°)
+    const pushup = createPushupAnalyzer();
+    const makePushup = (elbowX: number, elbowY: number, shoulderY: number) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, 0.25, shoulderY);
+      setPt(p, LM.LEFT_ELBOW, elbowX, elbowY);
+      setPt(p, LM.LEFT_WRIST, 0.25, 0.78);
+      setPt(p, LM.LEFT_HIP, 0.52, shoulderY);
+      setPt(p, LM.LEFT_ANKLE, 0.8, shoulderY);
+      return p;
+    };
+
+    const topPushup = pushup.analyze(makePushup(0.25, 0.64, 0.48), 0.033);
+    expect(topPushup.repProgress).toBeLessThan(0.1);
+
+    // Dip elbow angle ~124° (shoulder=(0.25,0.55), elbow=(0.31,0.65), wrist=(0.25,0.78))
+    const shallowDown = pushup.analyze(makePushup(0.31, 0.65, 0.55), 0.033);
+    expect((shallowDown.repProgress ?? 0)).toBeGreaterThan(0.4);
+    expect((shallowDown.repProgress ?? 0)).toBeLessThan(1);
+
+    const shallowReturn = pushup.analyze(makePushup(0.25, 0.64, 0.48), 0.033);
+    expect(shallowReturn.repIncrement).toBe(0);
+    expect(shallowReturn.coachingHint).toContain('Chưa đủ sâu');
+    expect(shallowReturn.coachingSpeech).toBe('Xuống sâu thêm chút');
+
+    // Squat shallow dip (~125° knee) -> stand back up
+    const squat = createSquatAnalyzer();
+    const standing = makeEmptyPose(0.1);
+    setPt(standing, LM.LEFT_SHOULDER, 0.5, 0.22);
+    setPt(standing, LM.LEFT_HIP, 0.5, 0.5);
+    setPt(standing, LM.LEFT_KNEE, 0.5, 0.72);
+    setPt(standing, LM.LEFT_ANKLE, 0.5, 0.94);
+
+    const quarterSquat = makeEmptyPose(0.1);
+    setPt(quarterSquat, LM.LEFT_SHOULDER, 0.48, 0.26);
+    setPt(quarterSquat, LM.LEFT_HIP, 0.38, 0.56);
+    setPt(quarterSquat, LM.LEFT_KNEE, 0.55, 0.7);
+    setPt(quarterSquat, LM.LEFT_ANKLE, 0.55, 0.94);
+
+    squat.analyze(standing, 0.033);
+    const dip = squat.analyze(quarterSquat, 0.033);
+    expect((dip.repProgress ?? 0)).toBeGreaterThan(0.4);
+    expect((dip.repProgress ?? 0)).toBeLessThan(1);
+    const backUp = squat.analyze(standing, 0.033);
+    expect(backUp.repIncrement).toBe(0);
+    expect(backUp.coachingHint).toContain('Chưa đủ sâu');
+    expect(backUp.coachingSpeech).toBe('Hạ hông sâu thêm chút');
+
+    // Vietnamese voice number helper
+    expect(numberToVietnamese(1)).toBe('Một');
+    expect(numberToVietnamese(10)).toBe('Mười');
+    expect(numberToVietnamese(15)).toBe('Mười lăm');
+    expect(numberToVietnamese(21)).toBe('Hai mươi mốt');
   });
 });

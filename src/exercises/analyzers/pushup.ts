@@ -8,13 +8,19 @@ import {
 } from '../../vision/geometry';
 import type { AnalyzerFrameResult, ExerciseAnalyzer, FormIssue } from '../types';
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
 export function createPushupAnalyzer(): ExerciseAnalyzer {
   let state: 'up' | 'down' = 'up';
   let faultInCurrentRep = false;
+  let minElbowInAttempt = 180;
 
   const reset = () => {
     state = 'up';
     faultInCurrentRep = false;
+    minElbowInAttempt = 180;
   };
 
   const analyze = (landmarks: PoseLandmark[], _dtSec: number): AnalyzerFrameResult => {
@@ -60,6 +66,7 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
 
     const elbowAngle = calculateAngle(s, e, w);
     const bodyDeviation = calculateSignedBodyDeviation(s, h, a);
+    const repProgress = clamp01((155 - elbowAngle) / (155 - 105));
     const issues: FormIssue[] = [];
 
     if (bodyDeviation < -12) {
@@ -94,17 +101,33 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
 
     let repIncrement = 0;
     let cleanRep = false;
+    let coachingHint: string | undefined;
+    let coachingSpeech: string | undefined;
 
-    if (state === 'up' && elbowAngle < 95) {
-      state = 'down';
-      faultInCurrentRep = hasDanger;
-    } else if (state === 'down' && elbowAngle > 150) {
+    if (state === 'up') {
+      if (elbowAngle < minElbowInAttempt) {
+        minElbowInAttempt = elbowAngle;
+      }
+      if (elbowAngle <= 105) {
+        state = 'down';
+        faultInCurrentRep = hasDanger;
+        minElbowInAttempt = 180;
+      } else if (elbowAngle >= 148 && minElbowInAttempt >= 106 && minElbowInAttempt <= 132) {
+        coachingHint = 'Chưa đủ sâu — hạ ngực thấp thêm chút';
+        coachingSpeech = 'Xuống sâu thêm chút';
+        minElbowInAttempt = 180;
+        faultInCurrentRep = false;
+      } else if (hasDanger && elbowAngle < 148) {
+        faultInCurrentRep = true;
+      } else if (elbowAngle >= 148) {
+        minElbowInAttempt = 180;
+      }
+    } else if (state === 'down' && elbowAngle >= 148) {
       repIncrement = 1;
       cleanRep = !faultInCurrentRep && !hasDanger;
       state = 'up';
       faultInCurrentRep = false;
-    } else if (state === 'up' && hasDanger && elbowAngle < 155) {
-      faultInCurrentRep = true;
+      minElbowInAttempt = 180;
     }
 
     const status = hasDanger ? 'danger' : hasWarning ? 'warning' : 'good';
@@ -132,6 +155,9 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
       holdActive: false,
       phase: state === 'down' ? 'Đang xuống / Đẩy lên' : 'Sẵn sàng',
       visibilityOk: true,
+      repProgress,
+      coachingHint,
+      coachingSpeech,
     };
   };
 

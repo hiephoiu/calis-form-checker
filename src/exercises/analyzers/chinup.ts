@@ -8,15 +8,21 @@ import {
 } from '../../vision/geometry';
 import type { AnalyzerFrameResult, ExerciseAnalyzer, FormIssue } from '../types';
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
 export function createChinupAnalyzer(): ExerciseAnalyzer {
   let state: 'down' | 'up' = 'down';
   let faultInCurrentRep = false;
   let prevHipX: number | null = null;
+  let minElbowInAttempt = 180;
 
   const reset = () => {
     state = 'down';
     faultInCurrentRep = false;
     prevHipX = null;
+    minElbowInAttempt = 180;
   };
 
   const analyze = (landmarks: PoseLandmark[], dtSec: number): AnalyzerFrameResult => {
@@ -45,7 +51,6 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
     const k = landmarks[knee];
 
     const torsoLean = calculateVerticalLean(s, h);
-    // Wrist should be above shoulder when hanging/pulling on a bar
     const handsAboveShoulders = w.y < s.y + 0.05;
     if (torsoLean > 40 || !handsAboveShoulders) {
       prevHipX = h.x;
@@ -65,9 +70,9 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
 
     const elbowAngle = calculateAngle(s, e, w);
     const hipAngle = calculateAngle(s, h, k);
+    const repProgress = clamp01((150 - elbowAngle) / (150 - 85));
     const issues: FormIssue[] = [];
 
-    // 1. Detect kipping / leg swing (either hip flexion < 145° OR rapid horizontal hip sway)
     const hipSpeedX = prevHipX !== null && dtSec > 0.005 ? Math.abs(h.x - prevHipX) / dtSec : 0;
     prevHipX = h.x;
 
@@ -84,13 +89,11 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
       });
     }
 
-    // 2. Detect shoulder shrugging toward ear (protects cervical nerve & left arm numbness)
     const torsoLen = Math.max(0.08, Math.abs(h.y - s.y));
     const hasEar = getVisibility(landmarks[ear]) >= 0.45;
-    let shrugRatio = 1;
     if (hasEar) {
       const earToShoulder = s.y - landmarks[ear].y;
-      shrugRatio = earToShoulder / torsoLen;
+      const shrugRatio = earToShoulder / torsoLen;
       if (shrugRatio < 0.14) {
         issues.push({
           code: 'shoulder_shrug',
@@ -110,17 +113,33 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
 
     let repIncrement = 0;
     let cleanRep = false;
+    let coachingHint: string | undefined;
+    let coachingSpeech: string | undefined;
 
-    if (state === 'down' && elbowAngle < 75) {
-      state = 'up';
-      faultInCurrentRep = hasDanger;
-    } else if (state === 'up' && elbowAngle > 140) {
+    if (state === 'down') {
+      if (elbowAngle < minElbowInAttempt) {
+        minElbowInAttempt = elbowAngle;
+      }
+      if (elbowAngle <= 85) {
+        state = 'up';
+        faultInCurrentRep = hasDanger;
+        minElbowInAttempt = 180;
+      } else if (elbowAngle >= 142 && minElbowInAttempt >= 86 && minElbowInAttempt <= 120) {
+        coachingHint = 'Kéo cằm cao thêm chút nữa';
+        coachingSpeech = 'Kéo cao thêm chút';
+        minElbowInAttempt = 180;
+        faultInCurrentRep = false;
+      } else if (elbowAngle < 142 && hasDanger) {
+        faultInCurrentRep = true;
+      } else if (elbowAngle >= 142) {
+        minElbowInAttempt = 180;
+      }
+    } else if (state === 'up' && elbowAngle >= 142) {
       repIncrement = 1;
       cleanRep = !faultInCurrentRep && !hasDanger;
       state = 'down';
       faultInCurrentRep = false;
-    } else if (state === 'down' && elbowAngle < 150 && hasDanger) {
-      faultInCurrentRep = true;
+      minElbowInAttempt = 180;
     }
 
     const status = hasDanger ? 'danger' : hasWarning ? 'warning' : 'good';
@@ -148,6 +167,9 @@ export function createChinupAnalyzer(): ExerciseAnalyzer {
       holdActive: false,
       phase: state === 'up' ? 'Đỉnh xà / Hạ chậm' : 'Treo / Kéo lên',
       visibilityOk: true,
+      repProgress,
+      coachingHint,
+      coachingSpeech,
     };
   };
 

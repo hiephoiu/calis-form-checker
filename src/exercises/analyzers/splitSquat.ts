@@ -7,13 +7,19 @@ import {
 } from '../../vision/geometry';
 import type { AnalyzerFrameResult, ExerciseAnalyzer, FormIssue } from '../types';
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
 export function createSplitSquatAnalyzer(): ExerciseAnalyzer {
   let state: 'standing' | 'down' = 'standing';
   let faultInCurrentRep = false;
+  let minKneeInAttempt = 180;
 
   const reset = () => {
     state = 'standing';
     faultInCurrentRep = false;
+    minKneeInAttempt = 180;
   };
 
   const analyze = (landmarks: PoseLandmark[], _dtSec: number): AnalyzerFrameResult => {
@@ -42,6 +48,7 @@ export function createSplitSquatAnalyzer(): ExerciseAnalyzer {
 
     const torsoLean = calculateVerticalLean(s, h);
     const kneeAngle = calculateAngle(h, k, a);
+    const repProgress = clamp01((160 - kneeAngle) / (160 - 112));
     const issues: FormIssue[] = [];
 
     if (torsoLean > 18) {
@@ -61,17 +68,33 @@ export function createSplitSquatAnalyzer(): ExerciseAnalyzer {
 
     let repIncrement = 0;
     let cleanRep = false;
+    let coachingHint: string | undefined;
+    let coachingSpeech: string | undefined;
 
-    if (state === 'standing' && kneeAngle < 105) {
-      state = 'down';
-      faultInCurrentRep = hasDanger;
-    } else if (state === 'down' && kneeAngle > 150) {
+    if (state === 'standing') {
+      if (kneeAngle < minKneeInAttempt) {
+        minKneeInAttempt = kneeAngle;
+      }
+      if (kneeAngle <= 112) {
+        state = 'down';
+        faultInCurrentRep = hasDanger;
+        minKneeInAttempt = 180;
+      } else if (kneeAngle >= 150 && minKneeInAttempt >= 113 && minKneeInAttempt <= 138) {
+        coachingHint = 'Hạ gối sau thấp thêm chút';
+        coachingSpeech = 'Hạ gối sâu thêm chút';
+        minKneeInAttempt = 180;
+        faultInCurrentRep = false;
+      } else if (kneeAngle < 150 && hasDanger) {
+        faultInCurrentRep = true;
+      } else if (kneeAngle >= 150) {
+        minKneeInAttempt = 180;
+      }
+    } else if (state === 'down' && kneeAngle >= 150) {
       repIncrement = 1;
       cleanRep = !faultInCurrentRep && !hasDanger;
       state = 'standing';
       faultInCurrentRep = false;
-    } else if (state === 'standing' && kneeAngle < 155 && hasDanger) {
-      faultInCurrentRep = true;
+      minKneeInAttempt = 180;
     }
 
     const status = hasDanger ? 'danger' : 'good';
@@ -99,6 +122,9 @@ export function createSplitSquatAnalyzer(): ExerciseAnalyzer {
       holdActive: false,
       phase: state === 'down' ? 'Đang hạ thấp' : 'Đứng thẳng',
       visibilityOk: true,
+      repProgress,
+      coachingHint,
+      coachingSpeech,
     };
   };
 
