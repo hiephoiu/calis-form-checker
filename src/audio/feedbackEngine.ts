@@ -31,8 +31,112 @@ function capitalize(s: string): string {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
 
+interface WavNote {
+  freq: number;
+  durationSec: number;
+  startSec: number;
+  gain?: number;
+  wave?: 'sine' | 'triangle' | 'sawtooth';
+}
+
+type SoundKey =
+  | 'silent'
+  | 'repClean'
+  | 'repFaulty'
+  | 'danger'
+  | 'warning'
+  | 'ready'
+  | 'timerDone';
+
+/**
+ * Generates an in-memory 16-bit mono PCM WAV Blob URL so chimes play via
+ * `HTMLAudioElement` (`navigator.audioSession.type = 'playback'`), which works
+ * reliably on iOS Safari even when `AudioContext` is suspended or muted by the
+ * hardware silent switch.
+ */
+function createWavBlobUrl(notes: WavNote[], sampleRate = 22050): string | null {
+  if (typeof URL === 'undefined' || typeof Blob === 'undefined') return null;
+
+  const totalSec = notes.reduce(
+    (max, n) => Math.max(max, n.startSec + n.durationSec),
+    0.05
+  );
+  const numSamples = Math.max(1, Math.ceil(totalSec * sampleRate));
+  const dataSize = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+
+  // RIFF/WAVE header
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const samples = new Float32Array(numSamples);
+  const fadeSamples = Math.floor(0.01 * sampleRate);
+
+  for (const note of notes) {
+    if (note.freq <= 0) continue;
+    const startIdx = Math.floor(note.startSec * sampleRate);
+    const lenSamples = Math.floor(note.durationSec * sampleRate);
+    const peak = note.gain ?? 0.3;
+    const wave = note.wave ?? 'sine';
+
+    for (let i = 0; i < lenSamples; i++) {
+      const idx = startIdx + i;
+      if (idx >= numSamples) break;
+
+      const t = i / sampleRate;
+      const phase = 2 * Math.PI * note.freq * t;
+      let raw = 0;
+      if (wave === 'sine') {
+        raw = Math.sin(phase);
+      } else if (wave === 'triangle') {
+        raw = (2 / Math.PI) * Math.asin(Math.sin(phase));
+      } else {
+        // Softened sawtooth
+        const frac = (note.freq * t) % 1;
+        raw = 2 * frac - 1;
+      }
+
+      let env = 1;
+      if (i < fadeSamples) {
+        env = i / Math.max(1, fadeSamples);
+      } else if (i > lenSamples - fadeSamples) {
+        env = (lenSamples - i) / Math.max(1, fadeSamples);
+      }
+      samples[idx] += raw * peak * Math.max(0, env);
+    }
+  }
+
+  for (let i = 0; i < numSamples; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+  }
+
+  const blob = new Blob([buffer], { type: 'audio/wav' });
+  return URL.createObjectURL(blob);
+}
+
 class FeedbackAudioEngine {
-  private ctx: AudioContext | null = null;
+  private player: HTMLAudioElement | null = null;
+  private sounds: Partial<Record<SoundKey, string>> = {};
+  private soundsInitialized = false;
   private mode: AudioMode = 'voice-beep';
   private activeIssueCode: string | null = null;
   private activeIssueStartMs = 0;
@@ -41,7 +145,6 @@ class FeedbackAudioEngine {
   private lastOutOfFrameMs = 0;
   private speechUnlocked = false;
   private cachedVoices: SpeechSynthesisVoice[] = [];
-  private speechTimer: number | null = null;
   private voicesListenerAttached = false;
 
   private readonly persistenceMs = 800;
@@ -51,6 +154,65 @@ class FeedbackAudioEngine {
 
   constructor() {
     this.attachVoicesListener();
+  }
+
+  private setPlaybackAudioSession(): void {
+    if (typeof navigator === 'undefined') return;
+    try {
+      const nav = navigator as unknown as { audioSession?: { type: string } };
+      if (nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore unsupported audioSession API
+    }
+  }
+
+  private ensureSounds(): void {
+    if (this.soundsInitialized || typeof window === 'undefined') return;
+    this.soundsInitialized = true;
+
+    const specs: Record<SoundKey, WavNote[]> = {
+      silent: [{ freq: 0, startSec: 0, durationSec: 0.05, gain: 0 }],
+      repClean: [
+        { freq: 587.33, startSec: 0, durationSec: 0.11, gain: 0.35, wave: 'sine' },
+        { freq: 880, startSec: 0.09, durationSec: 0.18, gain: 0.38, wave: 'sine' },
+      ],
+      repFaulty: [
+        { freq: 440, startSec: 0, durationSec: 0.12, gain: 0.32, wave: 'triangle' },
+        { freq: 370, startSec: 0.11, durationSec: 0.18, gain: 0.34, wave: 'triangle' },
+      ],
+      danger: [
+        { freq: 310, startSec: 0, durationSec: 0.13, gain: 0.45, wave: 'sawtooth' },
+        { freq: 230, startSec: 0.15, durationSec: 0.2, gain: 0.45, wave: 'sawtooth' },
+      ],
+      warning: [
+        { freq: 520, startSec: 0, durationSec: 0.18, gain: 0.35, wave: 'triangle' },
+      ],
+      ready: [
+        { freq: 659.25, startSec: 0, durationSec: 0.1, gain: 0.32, wave: 'sine' },
+        { freq: 987.77, startSec: 0.09, durationSec: 0.16, gain: 0.36, wave: 'sine' },
+      ],
+      timerDone: [
+        { freq: 659.25, startSec: 0, durationSec: 0.13, gain: 0.35, wave: 'sine' },
+        { freq: 783.99, startSec: 0.13, durationSec: 0.13, gain: 0.38, wave: 'sine' },
+        { freq: 1046.5, startSec: 0.26, durationSec: 0.3, gain: 0.42, wave: 'sine' },
+      ],
+    };
+
+    for (const key of Object.keys(specs) as SoundKey[]) {
+      const url = createWavBlobUrl(specs[key]);
+      if (url) {
+        this.sounds[key] = url;
+      }
+    }
+
+    if (typeof Audio !== 'undefined') {
+      const el = new Audio();
+      el.preload = 'auto';
+      (el as unknown as { playsInline?: boolean }).playsInline = true;
+      this.player = el;
+    }
   }
 
   private attachVoicesListener(): void {
@@ -88,50 +250,50 @@ class FeedbackAudioEngine {
     return this.mode;
   }
 
-  private resumeAudio(): void {
-    if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {
-        // Ignore browser autoplay rejection outside user gesture
-      });
+  /**
+   * Plays a WAV cue through the single reusable HTMLAudioElement.
+   */
+  private playSound(key: SoundKey, force = false): void {
+    if (!force && this.mode === 'muted') return;
+    if (typeof window === 'undefined') return;
+    this.setPlaybackAudioSession();
+    this.ensureSounds();
+
+    const url = this.sounds[key];
+    const el = this.player;
+    if (!url || !el) return;
+
+    try {
+      el.pause();
+      el.src = url;
+      el.currentTime = 0;
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // Ignore autoplay rejection outside user gesture
+        });
+      }
+    } catch {
+      // Ignore media playback errors
     }
   }
 
   /**
-   * Must be called inside a user gesture handler (button click) so iOS Safari
-   * unlocks both Web Audio API playback and SpeechSynthesis. Also safe to re-call
-   * right after `getUserMedia` resolves in case iOS re-suspended AudioContext.
+   * Must be called inside a user gesture handler (button tap) so iOS Safari
+   * unlocks HTMLAudioElement playback (and optionally SpeechSynthesis).
    */
-  unlockAudio(): void {
+  unlockAudio(primeSpeech = false): void {
     if (typeof window === 'undefined') return;
     this.attachVoicesListener();
+    this.setPlaybackAudioSession();
+    this.ensureSounds();
 
-    if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
-      }
+    // Unlock persistent HTMLAudioElement with silent WAV only if not playing a real sound
+    if (this.player && this.player.paused) {
+      this.playSound('silent', true);
     }
 
-    this.resumeAudio();
-
-    // Play a 1-sample silent buffer to genuinely unlock Web Audio on iOS WebKit
-    if (this.ctx) {
-      try {
-        const buffer = this.ctx.createBuffer(1, 1, 22050);
-        const source = this.ctx.createBufferSource();
-        source.buffer = buffer;
-        source.connect(this.ctx.destination);
-        source.start(0);
-      } catch {
-        // Ignore if context cannot start yet
-      }
-    }
-
-    // Prime SpeechSynthesis with a non-empty space character (iOS ignores '')
-    if (!this.speechUnlocked && 'speechSynthesis' in window) {
+    if (primeSpeech && !this.speechUnlocked && 'speechSynthesis' in window) {
       try {
         const primer = new SpeechSynthesisUtterance(' ');
         primer.volume = 0.01;
@@ -146,117 +308,80 @@ class FeedbackAudioEngine {
     }
   }
 
-  private playTone(
-    freq: number,
-    durationSec: number,
-    type: OscillatorType = 'sine',
-    gainPeak = 0.18,
-    startOffsetSec = 0
-  ): void {
-    if (this.mode === 'muted' || !this.ctx) return;
-    this.resumeAudio();
-    if (this.ctx.state !== 'running') return;
-
-    const now = this.ctx.currentTime + startOffsetSec;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
-
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-    osc.start(now);
-    osc.stop(now + durationSec + 0.02);
-  }
-
   playRepChime(clean = true): void {
-    if (clean) {
-      this.playTone(587.33, 0.11, 'sine', 0.16, 0);
-      this.playTone(880, 0.16, 'sine', 0.16, 0.09);
-    } else {
-      this.playTone(440, 0.12, 'triangle', 0.14, 0);
-      this.playTone(392, 0.16, 'triangle', 0.14, 0.1);
-    }
+    this.playSound(clean ? 'repClean' : 'repFaulty');
   }
 
   playWarningBeep(severity: 'warning' | 'danger' = 'danger'): void {
-    if (severity === 'danger') {
-      this.playTone(320, 0.12, 'sawtooth', 0.13, 0);
-      this.playTone(240, 0.18, 'sawtooth', 0.14, 0.14);
-    } else {
-      this.playTone(520, 0.14, 'triangle', 0.12, 0);
-    }
+    this.playSound(severity === 'danger' ? 'danger' : 'warning');
   }
 
   playTimerDone(): void {
-    this.playTone(659.25, 0.14, 'sine', 0.17, 0);
-    this.playTone(783.99, 0.14, 'sine', 0.17, 0.15);
-    this.playTone(1046.5, 0.28, 'sine', 0.19, 0.3);
+    this.playSound('timerDone');
   }
 
+  /**
+   * Always invokes `synth.speak()` synchronously (no setTimeout) so iOS Safari
+   * preserves the user-gesture chain.
+   */
   speak(text: string, interrupt = true): void {
     if (this.mode !== 'voice-beep') return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
     try {
       const synth = window.speechSynthesis;
-      if (this.speechTimer !== null) {
-        window.clearTimeout(this.speechTimer);
-        this.speechTimer = null;
-      }
-
-      const dispatch = () => {
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = 'vi-VN';
-        utter.rate = 1.05;
-        utter.pitch = 1.0;
-
-        const voices =
-          this.cachedVoices.length > 0 ? this.cachedVoices : synth.getVoices();
-        const viVoice = voices.find((v) => v.lang.toLowerCase().startsWith('vi'));
-        if (viVoice) {
-          utter.voice = viVoice;
-        }
-        synth.resume?.();
-        synth.speak(utter);
-      };
-
-      // Avoid iOS WebKit bug where calling cancel() immediately before speak()
-      // silently drops the new utterance.
       if (interrupt && (synth.speaking || synth.pending)) {
         synth.cancel();
-        this.speechTimer = window.setTimeout(() => {
-          this.speechTimer = null;
-          dispatch();
-        }, 70);
-      } else {
-        dispatch();
       }
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'vi-VN';
+      utter.rate = 1.05;
+      utter.pitch = 1.0;
+
+      const voices =
+        this.cachedVoices.length > 0 ? this.cachedVoices : synth.getVoices();
+      const viVoice = voices.find((v) => v.lang.toLowerCase().startsWith('vi'));
+      if (viVoice) {
+        utter.voice = viVoice;
+      }
+      synth.resume?.();
+      synth.speak(utter);
+      this.speechUnlocked = true;
     } catch {
       // Gracefully ignore speech synthesis errors on restricted browsers
     }
   }
 
   /**
-   * 1-tap audio check so the user can confirm iPhone speaker / mute switch /
-   * Bluetooth earbuds before stepping back from the camera.
+   * 1-tap audio check: plays WAV chime and speaks synchronously inside the click
+   * gesture (with NO silent speech primer to collide with it), returning a short
+   * diagnostic summary.
    */
-  testSound(): void {
+  testSound(): string {
     if (this.mode === 'muted') {
       this.mode = 'voice-beep';
     }
-    this.unlockAudio();
-    this.playRepChime(true);
+    this.attachVoicesListener();
+    this.setPlaybackAudioSession();
+    this.ensureSounds();
+
+    this.playSound('repClean', true);
     this.speak('Loa đã bật, sẵn sàng tập', true);
+
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return 'WAV đã phát • Trình duyệt không hỗ trợ TTS';
+    }
+    const voices =
+      this.cachedVoices.length > 0
+        ? this.cachedVoices
+        : window.speechSynthesis.getVoices();
+    const viVoice = voices.find((v) => v.lang.toLowerCase().startsWith('vi'));
+    return `WAV đã phát • TTS: ${voices.length} giọng (${viVoice ? viVoice.name : 'mặc định vi-VN'})`;
   }
 
   announceStart(exerciseName: string, shortSetup: string): void {
     if (this.mode === 'muted') return;
-    this.playTone(523.25, 0.12, 'sine', 0.15, 0);
+    this.playSound('ready');
     if (this.mode === 'voice-beep') {
       this.speak(`Bắt đầu ${exerciseName}. ${shortSetup}`, true);
     }
@@ -271,7 +396,7 @@ class FeedbackAudioEngine {
   }
 
   announceHoldMilestone(seconds: number): void {
-    this.playTone(783.99, 0.12, 'sine', 0.15, 0);
+    this.playSound('ready');
     if (this.mode === 'voice-beep') {
       this.speak(`${seconds} giây`, false);
     }
@@ -279,8 +404,7 @@ class FeedbackAudioEngine {
 
   announceInFrame(): void {
     if (this.mode === 'muted') return;
-    this.playTone(659.25, 0.1, 'sine', 0.15, 0);
-    this.playTone(987.77, 0.14, 'sine', 0.15, 0.09);
+    this.playSound('ready');
     if (this.mode === 'voice-beep') {
       this.speak('Đã thấy người, bắt đầu tập', true);
     }
@@ -297,14 +421,8 @@ class FeedbackAudioEngine {
   }
 
   stopSpeech(): void {
-    if (typeof window !== 'undefined') {
-      if (this.speechTimer !== null) {
-        window.clearTimeout(this.speechTimer);
-        this.speechTimer = null;
-      }
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
     }
   }
 

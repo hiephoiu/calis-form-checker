@@ -392,7 +392,7 @@ export function CameraStage({
 
   const startCamera = useCallback(
     async (mode: 'user' | 'environment' = facingMode, deviceId = selectedDeviceId) => {
-      feedbackAudio.unlockAudio();
+      feedbackAudio.unlockAudio(true);
       stopCamera(false);
       const token = sessionTokenRef.current;
 
@@ -459,8 +459,8 @@ export function CameraStage({
         streamRef.current = stream;
         video.srcObject = stream;
         await video.play();
-        // Re-unlock AudioContext because iOS Safari may suspend it during getUserMedia
-        feedbackAudio.unlockAudio();
+        // Keep HTMLAudioElement unlocked & playback audioSession active after getUserMedia
+        feedbackAudio.unlockAudio(false);
 
         // Automatically select the widest available field of view (helps in small rooms)
         try {
@@ -677,7 +677,9 @@ export function CameraStage({
             if (audioMode === 'muted') {
               onAudioModeChange('voice-beep');
             }
-            feedbackAudio.testSound();
+            const diag = feedbackAudio.testSound();
+            setSaveToast(diag);
+            window.setTimeout(() => setSaveToast(null), 4000);
           }}
           className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2.5 text-sm font-medium text-sky-200 transition hover:bg-sky-500/25"
         >
