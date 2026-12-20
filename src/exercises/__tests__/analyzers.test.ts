@@ -1,0 +1,333 @@
+import { describe, expect, it } from 'vitest';
+import type { PoseLandmark } from '../../vision/geometry';
+import { LM } from '../../vision/landmarks';
+import { createBirdDogAnalyzer } from '../analyzers/birdDog';
+import { createChinupAnalyzer } from '../analyzers/chinup';
+import { createGluteBridgeAnalyzer } from '../analyzers/gluteBridge';
+import { createPlankAnalyzer } from '../analyzers/plank';
+import { createPushupAnalyzer } from '../analyzers/pushup';
+import { createSidePlankAnalyzer } from '../analyzers/sidePlank';
+import { createSplitSquatAnalyzer } from '../analyzers/splitSquat';
+import { createSquatAnalyzer } from '../analyzers/squat';
+import { createWallSitAnalyzer } from '../analyzers/wallSit';
+
+function makeEmptyPose(defaultVis = 0.0): PoseLandmark[] {
+  return Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: defaultVis }));
+}
+
+function setPt(
+  pose: PoseLandmark[],
+  idx: number,
+  x: number,
+  y: number,
+  visibility = 0.99
+): void {
+  pose[idx] = { x, y, z: 0, visibility };
+}
+
+describe('exercise analyzers', () => {
+  it('returns setup state when required landmarks have low visibility', () => {
+    const lowVis = makeEmptyPose(0.1);
+    const analyzers = [
+      createPushupAnalyzer(),
+      createPlankAnalyzer(),
+      createSplitSquatAnalyzer(),
+      createGluteBridgeAnalyzer(),
+      createBirdDogAnalyzer(),
+      createChinupAnalyzer(),
+      createSquatAnalyzer(),
+      createWallSitAnalyzer(),
+      createSidePlankAnalyzer(),
+    ];
+    for (const analyzer of analyzers) {
+      const res = analyzer.analyze(lowVis, 0.033);
+      expect(res.visibilityOk).toBe(false);
+      expect(res.status).toBe('setup');
+    }
+  });
+
+  it('pushup counts a clean rep and detects lumbar sag & hip pike', () => {
+    const analyzer = createPushupAnalyzer();
+
+    const makePushupFrame = (elbowBent: boolean, hipY: number) => {
+      const p = makeEmptyPose(0.1);
+      // Left side visible, facing left
+      setPt(p, LM.LEFT_SHOULDER, 0.25, elbowBent ? 0.62 : 0.48);
+      setPt(p, LM.LEFT_ELBOW, elbowBent ? 0.36 : 0.25, elbowBent ? 0.58 : 0.64);
+      setPt(p, LM.LEFT_WRIST, 0.25, 0.78);
+      setPt(p, LM.LEFT_HIP, 0.52, hipY);
+      setPt(p, LM.LEFT_ANKLE, 0.8, elbowBent ? 0.62 : 0.48);
+      return p;
+    };
+
+    // Start up -> down -> up (straight body)
+    analyzer.analyze(makePushupFrame(false, 0.48), 0.033);
+    const downRes = analyzer.analyze(makePushupFrame(true, 0.62), 0.033);
+    expect(downRes.status).toBe('good');
+    const upRes = analyzer.analyze(makePushupFrame(false, 0.48), 0.033);
+    expect(upRes.repIncrement).toBe(1);
+    expect(upRes.cleanRep).toBe(true);
+
+    // Lumbar sag
+    const sagRes = analyzer.analyze(makePushupFrame(false, 0.66), 0.033);
+    expect(sagRes.status).toBe('danger');
+    expect(sagRes.issues.some((i) => i.code === 'lumbar_sag')).toBe(true);
+
+    // Hip pike
+    const pikeRes = analyzer.analyze(makePushupFrame(false, 0.3), 0.033);
+    expect(pikeRes.status).toBe('warning');
+    expect(pikeRes.issues.some((i) => i.code === 'hip_pike')).toBe(true);
+  });
+
+  it('plank ticks holdActive on straight alignment and stops on sag', () => {
+    const analyzer = createPlankAnalyzer();
+    const makePlank = (hipY: number) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.RIGHT_SHOULDER, 0.2, 0.5);
+      setPt(p, LM.RIGHT_HIP, 0.5, hipY);
+      setPt(p, LM.RIGHT_KNEE, 0.68, 0.5);
+      setPt(p, LM.RIGHT_ANKLE, 0.82, 0.5);
+      return p;
+    };
+
+    const good = analyzer.analyze(makePlank(0.5), 0.033);
+    expect(good.status).toBe('good');
+    expect(good.holdActive).toBe(true);
+
+    const sag = analyzer.analyze(makePlank(0.68), 0.033);
+    expect(sag.status).toBe('danger');
+    expect(sag.holdActive).toBe(false);
+    expect(sag.issues.some((i) => i.code === 'lumbar_sag')).toBe(true);
+  });
+
+  it('split squat flags forward torso lean and counts clean reps', () => {
+    const analyzer = createSplitSquatAnalyzer();
+    const makeFrame = (shoulderX: number, kneeBent: boolean) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, shoulderX, 0.25);
+      setPt(p, LM.LEFT_HIP, 0.5, 0.55);
+      setPt(p, LM.LEFT_KNEE, kneeBent ? 0.68 : 0.52, kneeBent ? 0.55 : 0.75);
+      setPt(p, LM.LEFT_ANKLE, kneeBent ? 0.68 : 0.52, kneeBent ? 0.88 : 0.92);
+      return p;
+    };
+
+    // Clean rep
+    analyzer.analyze(makeFrame(0.5, false), 0.033);
+    analyzer.analyze(makeFrame(0.5, true), 0.033);
+    const done = analyzer.analyze(makeFrame(0.5, false), 0.033);
+    expect(done.repIncrement).toBe(1);
+    expect(done.cleanRep).toBe(true);
+
+    // Forward lean > 18°
+    const lean = analyzer.analyze(makeFrame(0.66, true), 0.033);
+    expect(lean.status).toBe('danger');
+    expect(lean.issues.some((i) => i.code === 'torso_lean')).toBe(true);
+  });
+
+  it('glute bridge flags hyperextension and counts clean reps', () => {
+    const analyzer = createGluteBridgeAnalyzer();
+    const makeBridge = (hipY: number) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, 0.2, 0.75);
+      setPt(p, LM.LEFT_HIP, 0.45, hipY);
+      setPt(p, LM.LEFT_KNEE, 0.7, 0.55);
+      return p;
+    };
+
+    // Start low -> straight peak (y = 0.65) -> return low
+    analyzer.analyze(makeBridge(0.85), 0.033);
+    const peak = analyzer.analyze(makeBridge(0.65), 0.033);
+    expect(peak.status).toBe('good');
+    const backDown = analyzer.analyze(makeBridge(0.86), 0.033);
+    expect(backDown.repIncrement).toBe(1);
+    expect(backDown.cleanRep).toBe(true);
+
+    // Hyperextension: hip pushed high past shoulder-knee line
+    const hyper = analyzer.analyze(makeBridge(0.5), 0.033);
+    expect(hyper.status).toBe('danger');
+    expect(hyper.issues.some((i) => i.code === 'lumbar_hyperextension')).toBe(true);
+  });
+
+  it('bird-dog holds valid extended leg and flags leg kicked too high', () => {
+    const analyzer = createBirdDogAnalyzer();
+    const makeBirdDog = (ankleY: number) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, 0.25, 0.5);
+      setPt(p, LM.LEFT_HIP, 0.5, 0.5);
+      setPt(p, LM.LEFT_KNEE, 0.65, (0.5 + ankleY) / 2);
+      setPt(p, LM.LEFT_ANKLE, 0.8, ankleY);
+      return p;
+    };
+
+    const good = analyzer.analyze(makeBirdDog(0.5), 0.033);
+    expect(good.status).toBe('good');
+    expect(good.holdActive).toBe(true);
+
+    const tooHigh = analyzer.analyze(makeBirdDog(0.32), 0.033);
+    expect(tooHigh.status).toBe('danger');
+    expect(tooHigh.holdActive).toBe(false);
+    expect(tooHigh.issues.some((i) => i.code === 'leg_too_high')).toBe(true);
+  });
+
+  it('chinup detects kipping, shoulder shrugging, and counts clean reps', () => {
+    const analyzer = createChinupAnalyzer();
+    const makeChinup = (
+      elbowBent: boolean,
+      kneeX: number,
+      earY: number,
+      hipX = 0.5
+    ) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_EAR, 0.5, earY);
+      setPt(p, LM.LEFT_SHOULDER, 0.5, 0.3);
+      setPt(p, LM.LEFT_ELBOW, elbowBent ? 0.65 : 0.52, elbowBent ? 0.34 : 0.2);
+      setPt(p, LM.LEFT_WRIST, 0.5, 0.12);
+      setPt(p, LM.LEFT_HIP, hipX, 0.6);
+      setPt(p, LM.LEFT_KNEE, kneeX, 0.85);
+      return p;
+    };
+
+    // Clean rep
+    analyzer.analyze(makeChinup(false, 0.5, 0.2), 0.033);
+    analyzer.analyze(makeChinup(true, 0.5, 0.2), 0.033);
+    const done = analyzer.analyze(makeChinup(false, 0.5, 0.2), 0.033);
+    expect(done.repIncrement).toBe(1);
+    expect(done.cleanRep).toBe(true);
+
+    // Kipping (bent hip)
+    const kip = analyzer.analyze(makeChinup(true, 0.72, 0.2), 0.033);
+    expect(kip.status).toBe('danger');
+    expect(kip.issues.some((i) => i.code === 'leg_kipping')).toBe(true);
+
+    // Shoulder shrug (ear very close to shoulder: (0.3 - 0.28)/0.3 = 0.067 < 0.14)
+    const shrug = analyzer.analyze(makeChinup(true, 0.5, 0.28), 0.033);
+    expect(shrug.status).toBe('warning');
+    expect(shrug.issues.some((i) => i.code === 'shoulder_shrug')).toBe(true);
+  });
+
+  it('squat counts clean parallel rep and flags excessive lean & butt-wink depth', () => {
+    const analyzer = createSquatAnalyzer();
+    const makeStanding = () => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, 0.5, 0.22);
+      setPt(p, LM.LEFT_HIP, 0.5, 0.5);
+      setPt(p, LM.LEFT_KNEE, 0.5, 0.72);
+      setPt(p, LM.LEFT_ANKLE, 0.5, 0.94);
+      return p;
+    };
+    const makeParallel = (shoulderX = 0.45, hipY = 0.68, hipX = 0.35) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, shoulderX, 0.38);
+      setPt(p, LM.LEFT_HIP, hipX, hipY);
+      setPt(p, LM.LEFT_KNEE, 0.55, 0.68);
+      setPt(p, LM.LEFT_ANKLE, 0.55, 0.92);
+      return p;
+    };
+
+    // Clean parallel rep (kneeAngle = 90°, torsoLean ≈ 18.4°)
+    analyzer.analyze(makeStanding(), 0.033);
+    const down = analyzer.analyze(makeParallel(0.45, 0.68, 0.35), 0.033);
+    expect(down.status).toBe('good');
+    const done = analyzer.analyze(makeStanding(), 0.033);
+    expect(done.repIncrement).toBe(1);
+    expect(done.cleanRep).toBe(true);
+
+    // Excessive forward lean (> 35°)
+    const lean = analyzer.analyze(makeParallel(0.6, 0.68, 0.35), 0.033);
+    expect(lean.status).toBe('danger');
+    expect(lean.issues.some((i) => i.code === 'excessive_lean')).toBe(true);
+
+    // Unsafe deep squat / butt-wink (kneeAngle ≈ 40° < 65°)
+    const deep = analyzer.analyze(makeParallel(0.5, 0.8, 0.45), 0.033);
+    expect(deep.status).toBe('danger');
+    expect(deep.issues.some((i) => i.code === 'too_deep_buttwink')).toBe(true);
+  });
+
+  it('wall sit holds at 90°, pauses on setup, lean off wall, or high hips', () => {
+    const analyzer = createWallSitAnalyzer();
+    const makeStanding = () => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, 0.35, 0.2);
+      setPt(p, LM.LEFT_HIP, 0.35, 0.5);
+      setPt(p, LM.LEFT_KNEE, 0.35, 0.72);
+      setPt(p, LM.LEFT_ANKLE, 0.35, 0.94);
+      return p;
+    };
+    const makeWallSit = (shoulderX: number, hipY: number) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, shoulderX, 0.35);
+      setPt(p, LM.LEFT_HIP, 0.35, hipY);
+      setPt(p, LM.LEFT_KNEE, 0.6, 0.65);
+      setPt(p, LM.LEFT_ANKLE, 0.6, 0.9);
+      return p;
+    };
+
+    const setup = analyzer.analyze(makeStanding(), 0.033);
+    expect(setup.status).toBe('setup');
+    expect(setup.holdActive).toBe(false);
+
+    const good = analyzer.analyze(makeWallSit(0.35, 0.65), 0.033);
+    expect(good.status).toBe('good');
+    expect(good.holdActive).toBe(true);
+
+    const lean = analyzer.analyze(makeWallSit(0.48, 0.65), 0.033);
+    expect(lean.status).toBe('danger');
+    expect(lean.holdActive).toBe(false);
+    expect(lean.issues.some((i) => i.code === 'back_off_wall')).toBe(true);
+
+    const high = analyzer.analyze(makeWallSit(0.35, 0.5), 0.033);
+    expect(high.status).toBe('warning');
+    expect(high.holdActive).toBe(false);
+    expect(high.issues.some((i) => i.code === 'hips_too_high')).toBe(true);
+  });
+
+  it('side plank works on both sides, flags sag/pike, and falls back to knee plank', () => {
+    const analyzer = createSidePlankAnalyzer();
+    const makeSidePlank = (
+      shoulderX: number,
+      ankleX: number,
+      hipY: number,
+      ankleVis = 0.95
+    ) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, shoulderX, 0.5);
+      setPt(p, LM.RIGHT_SHOULDER, shoulderX, 0.44);
+      setPt(p, LM.LEFT_HIP, 0.5, hipY);
+      setPt(p, LM.RIGHT_HIP, 0.5, hipY - 0.04);
+      const kneeX = shoulderX < ankleX ? 0.68 : 0.32;
+      setPt(p, LM.LEFT_KNEE, kneeX, 0.5);
+      setPt(p, LM.RIGHT_KNEE, kneeX, 0.46);
+      setPt(p, LM.LEFT_ANKLE, ankleX, 0.5, ankleVis);
+      setPt(p, LM.RIGHT_ANKLE, ankleX, 0.46, ankleVis);
+      return p;
+    };
+
+    // Left-facing straight
+    const goodLeft = analyzer.analyze(makeSidePlank(0.2, 0.8, 0.5), 0.033);
+    expect(goodLeft.status).toBe('good');
+    expect(goodLeft.holdActive).toBe(true);
+
+    // Left-facing sag
+    const sagLeft = analyzer.analyze(makeSidePlank(0.2, 0.8, 0.64), 0.033);
+    expect(sagLeft.status).toBe('danger');
+    expect(sagLeft.holdActive).toBe(false);
+    expect(sagLeft.issues.some((i) => i.code === 'hip_sag')).toBe(true);
+
+    // Left-facing too high
+    const highLeft = analyzer.analyze(makeSidePlank(0.2, 0.8, 0.35), 0.033);
+    expect(highLeft.status).toBe('warning');
+    expect(highLeft.holdActive).toBe(false);
+    expect(highLeft.issues.some((i) => i.code === 'hip_too_high')).toBe(true);
+
+    // Right-facing sag (symmetry check)
+    const sagRight = analyzer.analyze(makeSidePlank(0.8, 0.2, 0.64), 0.033);
+    expect(sagRight.status).toBe('danger');
+    expect(sagRight.issues.some((i) => i.code === 'hip_sag')).toBe(true);
+
+    // Knee side plank fallback when ankles not visible
+    const kneeGood = analyzer.analyze(makeSidePlank(0.2, 0.8, 0.5, 0.1), 0.033);
+    expect(kneeGood.status).toBe('good');
+    expect(kneeGood.holdActive).toBe(true);
+    expect(kneeGood.primaryMetric.label).toBe('Lệch (Plank gối)');
+  });
+});
