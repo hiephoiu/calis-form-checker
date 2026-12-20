@@ -38,11 +38,13 @@ class FeedbackAudioEngine {
   private activeIssueStartMs = 0;
   private lastAlertMs = 0;
   private lastCoachingMs = 0;
+  private lastOutOfFrameMs = 0;
   private speechUnlocked = false;
 
   private readonly persistenceMs = 800;
   private readonly cooldownMs = 3500;
   private readonly coachingCooldownMs = 4000;
+  private readonly outOfFrameCooldownMs = 6000;
 
   setMode(mode: AudioMode): void {
     this.mode = mode;
@@ -188,6 +190,25 @@ class FeedbackAudioEngine {
     }
   }
 
+  announceInFrame(): void {
+    if (this.mode === 'muted') return;
+    this.playTone(659.25, 0.1, 'sine', 0.14, 0);
+    this.playTone(987.77, 0.14, 'sine', 0.14, 0.09);
+    if (this.mode === 'voice-beep') {
+      this.speak('Đã thấy người, bắt đầu tập', true);
+    }
+  }
+
+  announceOutOfFrame(nowMs = performance.now()): void {
+    if (this.mode === 'muted') return;
+    if (nowMs - this.lastOutOfFrameMs < this.outOfFrameCooldownMs) return;
+    this.lastOutOfFrameMs = nowMs;
+    this.playWarningBeep('warning');
+    if (this.mode === 'voice-beep') {
+      this.speak('Lùi lại một chút để thấy vai và hông', true);
+    }
+  }
+
   stopSpeech(): void {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -246,6 +267,7 @@ class FeedbackAudioEngine {
     this.activeIssueCode = null;
     this.activeIssueStartMs = 0;
     this.lastCoachingMs = 0;
+    this.lastOutOfFrameMs = 0;
   }
 }
 

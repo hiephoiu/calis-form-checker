@@ -2,6 +2,7 @@ import {
   calculateAngle,
   calculateHorizontalTilt,
   calculateSignedBodyDeviation,
+  getVisibility,
   hasRequiredVisibility,
   pickDominantSide,
   type PoseLandmark,
@@ -25,9 +26,14 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
 
   const analyze = (landmarks: PoseLandmark[], _dtSec: number): AnalyzerFrameResult => {
     const dom = pickDominantSide(landmarks);
-    const { shoulder, elbow, wrist, hip, ankle } = dom.indices;
+    const { shoulder, elbow, wrist, hip, knee, ankle } = dom.indices;
+    const useAnkle = getVisibility(landmarks[ankle]) >= 0.5;
+    const useKnee = getVisibility(landmarks[knee]) >= 0.5;
 
-    if (!hasRequiredVisibility(landmarks, [shoulder, elbow, wrist, hip, ankle], 0.5)) {
+    if (
+      !hasRequiredVisibility(landmarks, [shoulder, elbow, wrist, hip], 0.5) ||
+      (!useAnkle && !useKnee)
+    ) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Góc khuỷu', value: '--' },
@@ -38,17 +44,19 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
         holdActive: false,
         phase: 'setup',
         visibilityOk: false,
-        setupHint: 'Chưa thấy đủ vai – hông – cổ chân. Đặt camera ngang hông góc 90°, cách ~2m.',
+        setupHint: 'Chưa thấy đủ vai – hông – gối. Đặt máy cách 1–1.5m góc ngang 90°.',
       };
     }
+
+    const distalIdx = useAnkle ? ankle : knee;
 
     const s = landmarks[shoulder];
     const e = landmarks[elbow];
     const w = landmarks[wrist];
     const h = landmarks[hip];
-    const a = landmarks[ankle];
+    const d = landmarks[distalIdx];
 
-    const bodyTilt = calculateHorizontalTilt(s, a);
+    const bodyTilt = calculateHorizontalTilt(s, d);
     if (bodyTilt > 45) {
       return {
         status: 'setup',
@@ -65,7 +73,7 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
     }
 
     const elbowAngle = calculateAngle(s, e, w);
-    const bodyDeviation = calculateSignedBodyDeviation(s, h, a);
+    const bodyDeviation = calculateSignedBodyDeviation(s, h, d);
     const repProgress = clamp01((155 - elbowAngle) / (155 - 105));
     const issues: FormIssue[] = [];
 
@@ -77,7 +85,7 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
         severity: 'danger',
         joints: [
           [shoulder, hip],
-          [hip, ankle],
+          [hip, distalIdx],
         ],
       });
     } else if (bodyDeviation > 16) {
@@ -88,7 +96,7 @@ export function createPushupAnalyzer(): ExerciseAnalyzer {
         severity: 'warning',
         joints: [
           [shoulder, hip],
-          [hip, ankle],
+          [hip, distalIdx],
         ],
       });
     }

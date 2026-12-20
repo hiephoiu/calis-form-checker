@@ -1,6 +1,8 @@
 import {
   calculateAngle,
   calculateVerticalLean,
+  estimateKneeAngleFromThigh,
+  getVisibility,
   hasRequiredVisibility,
   pickDominantSide,
   type PoseLandmark,
@@ -16,7 +18,7 @@ export function createWallSitAnalyzer(): ExerciseAnalyzer {
     const dom = pickDominantSide(landmarks);
     const { shoulder, hip, knee, ankle } = dom.indices;
 
-    if (!hasRequiredVisibility(landmarks, [shoulder, hip, knee, ankle], 0.5)) {
+    if (!hasRequiredVisibility(landmarks, [shoulder, hip, knee], 0.5)) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Góc gối', value: '--' },
@@ -27,17 +29,19 @@ export function createWallSitAnalyzer(): ExerciseAnalyzer {
         holdActive: false,
         phase: 'setup',
         visibilityOk: false,
-        setupHint: 'Chưa thấy đủ vai – hông – gối – cổ chân. Đặt camera góc ngang 90° sát tường.',
+        setupHint: 'Chưa thấy đủ vai – hông – gối. Đặt máy cách 1–1.5m góc ngang 90° sát tường.',
       };
     }
 
     const s = landmarks[shoulder];
     const h = landmarks[hip];
     const k = landmarks[knee];
-    const a = landmarks[ankle];
+    const useAnkle = getVisibility(landmarks[ankle]) >= 0.5;
 
     const torsoLean = calculateVerticalLean(s, h);
-    const kneeAngle = calculateAngle(h, k, a);
+    const kneeAngle = useAnkle
+      ? calculateAngle(h, k, landmarks[ankle])
+      : estimateKneeAngleFromThigh(h, k);
 
     if (kneeAngle > 150) {
       return {
@@ -73,29 +77,33 @@ export function createWallSitAnalyzer(): ExerciseAnalyzer {
       });
     }
 
-    if (kneeAngle > 110) {
-      issues.push({
-        code: 'hips_too_high',
-        label: 'Ngồi hơi cao',
-        speech: 'Hạ hông xuống gần vuông góc',
-        severity: 'warning',
-        joints: [
-          [hip, knee],
-          [knee, ankle],
-        ],
-      });
-    } else if (kneeAngle < 75) {
-      issues.push({
-        code: 'hips_too_low',
-        label: 'Hông thấp quá 90°',
-        speech: 'Nâng nhẹ hông ngang gối',
-        severity: 'warning',
-        joints: [
-          [hip, knee],
-          [knee, ankle],
-        ],
-      });
-    }
+      if (kneeAngle > 110) {
+        issues.push({
+          code: 'hips_too_high',
+          label: 'Ngồi hơi cao',
+          speech: 'Hạ hông xuống gần vuông góc',
+          severity: 'warning',
+          joints: useAnkle
+            ? [
+                [hip, knee],
+                [knee, ankle],
+              ]
+            : [[hip, knee]],
+        });
+      } else if (kneeAngle < 75) {
+        issues.push({
+          code: 'hips_too_low',
+          label: 'Hông thấp quá 90°',
+          speech: 'Nâng nhẹ hông ngang gối',
+          severity: 'warning',
+          joints: useAnkle
+            ? [
+                [hip, knee],
+                [knee, ankle],
+              ]
+            : [[hip, knee]],
+        });
+      }
 
     const hasDanger = issues.some((i) => i.severity === 'danger');
     const hasWarning = issues.some((i) => i.severity === 'warning');

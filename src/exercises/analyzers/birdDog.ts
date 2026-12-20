@@ -15,15 +15,15 @@ export function createBirdDogAnalyzer(): ExerciseAnalyzer {
   };
 
   const analyze = (landmarks: PoseLandmark[], _dtSec: number): AnalyzerFrameResult => {
-    // Pick the leg that is more extended (higher hip-knee-ankle interior angle)
+    // Only require shoulder – hip – knee so close-range 1–1.5m setups work cleanly
     const leftOk = hasRequiredVisibility(
       landmarks,
-      [LM.LEFT_SHOULDER, LM.LEFT_HIP, LM.LEFT_KNEE, LM.LEFT_ANKLE],
+      [LM.LEFT_SHOULDER, LM.LEFT_HIP, LM.LEFT_KNEE],
       0.45
     );
     const rightOk = hasRequiredVisibility(
       landmarks,
-      [LM.RIGHT_SHOULDER, LM.RIGHT_HIP, LM.RIGHT_KNEE, LM.RIGHT_ANKLE],
+      [LM.RIGHT_SHOULDER, LM.RIGHT_HIP, LM.RIGHT_KNEE],
       0.45
     );
 
@@ -38,31 +38,40 @@ export function createBirdDogAnalyzer(): ExerciseAnalyzer {
         holdActive: false,
         phase: 'setup',
         visibilityOk: false,
-        setupHint: 'Chưa thấy đủ vai – hông – chân. Đặt camera ngang thảm góc 90°.',
+        setupHint: 'Chưa thấy đủ vai – hông – gối. Đặt máy cách 1–1.5m góc ngang 90°.',
       };
     }
 
-    const leftKneeAngle = leftOk
-      ? calculateAngle(landmarks[LM.LEFT_HIP], landmarks[LM.LEFT_KNEE], landmarks[LM.LEFT_ANKLE])
-      : 0;
-    const rightKneeAngle = rightOk
-      ? calculateAngle(
-          landmarks[LM.RIGHT_HIP],
-          landmarks[LM.RIGHT_KNEE],
-          landmarks[LM.RIGHT_ANKLE]
-        )
-      : 0;
+    const leftAnkleOk = leftOk && getVisibility(landmarks[LM.LEFT_ANKLE]) >= 0.45;
+    const rightAnkleOk = rightOk && getVisibility(landmarks[LM.RIGHT_ANKLE]) >= 0.45;
 
-    const pickLeft = leftOk && (!rightOk || leftKneeAngle >= rightKneeAngle);
+    const leftScore = leftOk
+      ? leftAnkleOk
+        ? calculateAngle(landmarks[LM.LEFT_HIP], landmarks[LM.LEFT_KNEE], landmarks[LM.LEFT_ANKLE])
+        : 180 - calculateHorizontalTilt(landmarks[LM.LEFT_HIP], landmarks[LM.LEFT_KNEE])
+      : -1;
+    const rightScore = rightOk
+      ? rightAnkleOk
+        ? calculateAngle(
+            landmarks[LM.RIGHT_HIP],
+            landmarks[LM.RIGHT_KNEE],
+            landmarks[LM.RIGHT_ANKLE]
+          )
+        : 180 - calculateHorizontalTilt(landmarks[LM.RIGHT_HIP], landmarks[LM.RIGHT_KNEE])
+      : -1;
+
+    const pickLeft = leftOk && (!rightOk || leftScore >= rightScore);
     const sIdx = pickLeft ? LM.LEFT_SHOULDER : LM.RIGHT_SHOULDER;
     const hIdx = pickLeft ? LM.LEFT_HIP : LM.RIGHT_HIP;
     const kIdx = pickLeft ? LM.LEFT_KNEE : LM.RIGHT_KNEE;
     const aIdx = pickLeft ? LM.LEFT_ANKLE : LM.RIGHT_ANKLE;
+    const useAnkle = pickLeft ? leftAnkleOk : rightAnkleOk;
 
     const s = landmarks[sIdx];
     const h = landmarks[hIdx];
     const k = landmarks[kIdx];
-    const a = landmarks[aIdx];
+    const dIdx = useAnkle ? aIdx : kIdx;
+    const d = landmarks[dIdx];
 
     // Quadruped guard: torso should be roughly horizontal
     const torsoTilt = calculateHorizontalTilt(s, h);
@@ -81,9 +90,10 @@ export function createBirdDogAnalyzer(): ExerciseAnalyzer {
       };
     }
 
-    const kneeAngle = pickLeft ? leftKneeAngle : rightKneeAngle;
-    const legExtended = kneeAngle > 145 && getVisibility(a) >= 0.45;
-    const liftAngle = calculateExtensionAngleAboveTorso(s, h, a);
+    const legExtended = useAnkle
+      ? calculateAngle(h, k, d) > 145
+      : calculateHorizontalTilt(h, k) < 35;
+    const liftAngle = calculateExtensionAngleAboveTorso(s, h, d);
     const issues: FormIssue[] = [];
 
     if (legExtended && liftAngle > 12) {
@@ -94,7 +104,7 @@ export function createBirdDogAnalyzer(): ExerciseAnalyzer {
         severity: 'danger',
         joints: [
           [sIdx, hIdx],
-          [hIdx, aIdx],
+          [hIdx, dIdx],
         ],
       });
     }
@@ -106,7 +116,7 @@ export function createBirdDogAnalyzer(): ExerciseAnalyzer {
     return {
       status,
       primaryMetric: {
-        label: legExtended ? 'Nâng chân' : 'Duỗi chân',
+        label: legExtended ? (useAnkle ? 'Nâng chân' : 'Nâng đùi') : 'Duỗi chân',
         value: legExtended ? `${liftAngle >= 0 ? '+' : ''}${Math.round(liftAngle)}°` : 'Chưa duỗi',
       },
       angles: [
@@ -116,18 +126,26 @@ export function createBirdDogAnalyzer(): ExerciseAnalyzer {
           degrees: Math.abs(liftAngle),
           severity: hasDanger ? 'danger' : 'normal',
         },
-        {
-          jointIndex: kIdx,
-          label: 'Gối',
-          degrees: calculateAngle(h, k, a),
-          severity: 'normal',
-        },
+        ...(useAnkle
+          ? [
+              {
+                jointIndex: kIdx,
+                label: 'Gối',
+                degrees: calculateAngle(h, k, d),
+                severity: 'normal' as const,
+              },
+            ]
+          : []),
       ],
       issues,
       repIncrement: 0,
       cleanRep: false,
       holdActive,
-      phase: holdActive ? 'Giữ thăng bằng chuẩn' : legExtended ? 'Hạ chân ngang hông' : 'Duỗi 1 chân thẳng',
+      phase: holdActive
+        ? 'Giữ thăng bằng chuẩn'
+        : legExtended
+          ? 'Hạ chân ngang hông'
+          : 'Duỗi 1 chân thẳng',
       visibilityOk: true,
     };
   };

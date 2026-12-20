@@ -88,6 +88,26 @@ export function calculateVerticalLean(shoulder: Point2D, hip: Point2D): number {
 }
 
 /**
+ * Estimates knee flexion angle (matching `calculateAngle(hip, knee, ankle)` range)
+ * from the thigh vector alone when the ankle is cropped out of frame at 1–1.5m.
+ * - Vertical thigh straight down (standing): ~180°
+ * - Horizontal thigh (parallel squat / wall sit): ~90°
+ * - Hip dropped below knee (deep squat): < 90°
+ */
+export function estimateKneeAngleFromThigh(hip: Point2D, knee: Point2D): number {
+  const vx = knee.x - hip.x;
+  const vy = knee.y - hip.y;
+  const mag = Math.hypot(vx, vy);
+  if (mag < 1e-6) {
+    return 180;
+  }
+  // Dot product with straight down (0, +1) is vy
+  const cosFromDown = Math.max(-1, Math.min(1, vy / mag));
+  const angleFromDown = (Math.acos(cosFromDown) * 180) / Math.PI;
+  return 180 - angleFromDown;
+}
+
+/**
  * Angle in degrees between the segment (a -> b) and horizontal axis.
  * 0° = horizontal, 90° = vertical.
  */

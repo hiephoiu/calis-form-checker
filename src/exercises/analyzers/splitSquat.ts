@@ -1,6 +1,8 @@
 import {
   calculateAngle,
   calculateVerticalLean,
+  estimateKneeAngleFromThigh,
+  getVisibility,
   hasRequiredVisibility,
   pickDominantSide,
   type PoseLandmark,
@@ -26,7 +28,7 @@ export function createSplitSquatAnalyzer(): ExerciseAnalyzer {
     const dom = pickDominantSide(landmarks);
     const { shoulder, hip, knee, ankle } = dom.indices;
 
-    if (!hasRequiredVisibility(landmarks, [shoulder, hip, knee, ankle], 0.5)) {
+    if (!hasRequiredVisibility(landmarks, [shoulder, hip, knee], 0.5)) {
       return {
         status: 'setup',
         primaryMetric: { label: 'Góc gối', value: '--' },
@@ -37,17 +39,19 @@ export function createSplitSquatAnalyzer(): ExerciseAnalyzer {
         holdActive: false,
         phase: 'setup',
         visibilityOk: false,
-        setupHint: 'Chưa thấy đủ thân và chân. Đứng nghiêng 90° cách camera 2–2.5m.',
+        setupHint: 'Chưa thấy đủ vai – hông – gối. Đứng nghiêng 90°, cách máy 1–1.5m.',
       };
     }
 
     const s = landmarks[shoulder];
     const h = landmarks[hip];
     const k = landmarks[knee];
-    const a = landmarks[ankle];
+    const useAnkle = getVisibility(landmarks[ankle]) >= 0.5;
 
     const torsoLean = calculateVerticalLean(s, h);
-    const kneeAngle = calculateAngle(h, k, a);
+    const kneeAngle = useAnkle
+      ? calculateAngle(h, k, landmarks[ankle])
+      : estimateKneeAngleFromThigh(h, k);
     const repProgress = clamp01((160 - kneeAngle) / (160 - 112));
     const issues: FormIssue[] = [];
 

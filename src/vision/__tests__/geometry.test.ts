@@ -4,6 +4,7 @@ import {
   calculateExtensionAngleAboveTorso,
   calculateSignedBodyDeviation,
   calculateVerticalLean,
+  estimateKneeAngleFromThigh,
 } from '../geometry';
 
 describe('vision/geometry', () => {
@@ -82,5 +83,14 @@ describe('vision/geometry', () => {
       { x: 0.75, y: 0.5 }
     );
     expect(Math.abs(flatLeg)).toBeLessThan(0.01);
+  });
+
+  it('estimates knee angle from thigh vector alone for close-range framing', () => {
+    // Standing: thigh straight down
+    expect(estimateKneeAngleFromThigh({ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.8 })).toBeCloseTo(180, 1);
+    // Parallel squat / wall sit: thigh horizontal
+    expect(estimateKneeAngleFromThigh({ x: 0.35, y: 0.65 }, { x: 0.6, y: 0.65 })).toBeCloseTo(90, 1);
+    // Deep squat: hip below knee
+    expect(estimateKneeAngleFromThigh({ x: 0.35, y: 0.8 }, { x: 0.55, y: 0.65 })).toBeLessThan(65);
   });
 });

@@ -387,4 +387,80 @@ describe('exercise analyzers', () => {
     expect(numberToVietnamese(15)).toBe('Mười lăm');
     expect(numberToVietnamese(21)).toBe('Hai mươi mốt');
   });
+
+  it('tracks reps, holds, and L4-L5 faults cleanly without visible ankles (1–1.5m room)', () => {
+    // Push-up without ankle visibility (uses knee)
+    const pushup = createPushupAnalyzer();
+    const makePushupNoAnkle = (bent: boolean, hipY: number) => {
+      const p = makeEmptyPose(0.1);
+      setPt(p, LM.LEFT_SHOULDER, 0.25, bent ? 0.62 : 0.48);
+      setPt(p, LM.LEFT_ELBOW, bent ? 0.36 : 0.25, bent ? 0.58 : 0.64);
+      setPt(p, LM.LEFT_WRIST, 0.25, 0.78);
+      setPt(p, LM.LEFT_HIP, 0.52, hipY);
+      setPt(p, LM.LEFT_KNEE, 0.78, bent ? 0.62 : 0.48);
+      // ankle stays at default vis 0.1
+      return p;
+    };
+    pushup.analyze(makePushupNoAnkle(false, 0.48), 0.033);
+    pushup.analyze(makePushupNoAnkle(true, 0.62), 0.033);
+    const puDone = pushup.analyze(makePushupNoAnkle(false, 0.48), 0.033);
+    expect(puDone.repIncrement).toBe(1);
+    expect(puDone.cleanRep).toBe(true);
+    const puSag = pushup.analyze(makePushupNoAnkle(false, 0.66), 0.033);
+    expect(puSag.status).toBe('danger');
+    expect(puSag.issues.some((i) => i.code === 'lumbar_sag')).toBe(true);
+
+    // Squat without ankle visibility (uses thigh angle estimate)
+    const squat = createSquatAnalyzer();
+    const sqUp = makeEmptyPose(0.1);
+    setPt(sqUp, LM.LEFT_SHOULDER, 0.5, 0.2);
+    setPt(sqUp, LM.LEFT_HIP, 0.5, 0.5);
+    setPt(sqUp, LM.LEFT_KNEE, 0.5, 0.8);
+    const sqDown = makeEmptyPose(0.1);
+    setPt(sqDown, LM.LEFT_SHOULDER, 0.42, 0.38);
+    setPt(sqDown, LM.LEFT_HIP, 0.35, 0.68);
+    setPt(sqDown, LM.LEFT_KNEE, 0.6, 0.68);
+    squat.analyze(sqUp, 0.033);
+    const sqBottom = squat.analyze(sqDown, 0.033);
+    expect(sqBottom.visibilityOk).toBe(true);
+    expect(sqBottom.primaryMetric.label).toBe('Góc đùi (gần)');
+    const sqDone = squat.analyze(sqUp, 0.033);
+    expect(sqDone.repIncrement).toBe(1);
+    expect(sqDone.cleanRep).toBe(true);
+
+    // Split squat without ankle visibility
+    const splitSquat = createSplitSquatAnalyzer();
+    splitSquat.analyze(sqUp, 0.033);
+    const ssDown = makeEmptyPose(0.1);
+    setPt(ssDown, LM.LEFT_SHOULDER, 0.35, 0.35);
+    setPt(ssDown, LM.LEFT_HIP, 0.35, 0.68);
+    setPt(ssDown, LM.LEFT_KNEE, 0.6, 0.68);
+    splitSquat.analyze(ssDown, 0.033);
+    const ssDone = splitSquat.analyze(sqUp, 0.033);
+    expect(ssDone.repIncrement).toBe(1);
+    expect(ssDone.cleanRep).toBe(true);
+
+    // Wall sit without ankle visibility
+    const wallSit = createWallSitAnalyzer();
+    const wsRes = wallSit.analyze(ssDown, 0.033);
+    expect(wsRes.status).toBe('good');
+    expect(wsRes.holdActive).toBe(true);
+
+    // Bird-Dog without ankle visibility (uses shoulder-hip-knee)
+    const birdDog = createBirdDogAnalyzer();
+    const bdGood = makeEmptyPose(0.1);
+    setPt(bdGood, LM.LEFT_SHOULDER, 0.25, 0.5);
+    setPt(bdGood, LM.LEFT_HIP, 0.5, 0.5);
+    setPt(bdGood, LM.LEFT_KNEE, 0.72, 0.5);
+    const bdRes = birdDog.analyze(bdGood, 0.033);
+    expect(bdRes.status).toBe('good');
+    expect(bdRes.holdActive).toBe(true);
+    const bdHigh = makeEmptyPose(0.1);
+    setPt(bdHigh, LM.LEFT_SHOULDER, 0.25, 0.5);
+    setPt(bdHigh, LM.LEFT_HIP, 0.5, 0.5);
+    setPt(bdHigh, LM.LEFT_KNEE, 0.72, 0.35);
+    const bdHighRes = birdDog.analyze(bdHigh, 0.033);
+    expect(bdHighRes.status).toBe('danger');
+    expect(bdHighRes.issues.some((i) => i.code === 'leg_too_high')).toBe(true);
+  });
 });

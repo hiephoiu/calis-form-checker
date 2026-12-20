@@ -86,6 +86,9 @@ export function CameraStage({
   const lastIssueCountMsRef = useRef(0);
   const announcedStartTokenRef = useRef(-1);
   const coachingHideTimerRef = useRef<number | null>(null);
+  const wasInFrameRef = useRef(false);
+  const inFrameSinceMsRef = useRef<number | null>(null);
+  const outOfFrameSinceMsRef = useRef<number | null>(null);
 
   const [isCameraOn, setIsCameraOn] = useState(false);
   const [isCameraStarting, setIsCameraStarting] = useState(false);
@@ -153,6 +156,9 @@ export function CameraStage({
     issuesSummaryRef.current = {};
     lastCountedIssueCodeRef.current = null;
     lastIssueCountMsRef.current = 0;
+    wasInFrameRef.current = false;
+    inFrameSinceMsRef.current = null;
+    outOfFrameSinceMsRef.current = null;
     setCleanReps(0);
     setFaultyReps(0);
     setHoldSeconds(0);
@@ -304,6 +310,27 @@ export function CameraStage({
 
               feedbackAudio.processIssues(result.issues, now);
 
+              // Eyes-free frame presence voice guidance (for back camera / earbuds)
+              if (result.visibilityOk) {
+                outOfFrameSinceMsRef.current = null;
+                if (!wasInFrameRef.current) {
+                  if (inFrameSinceMsRef.current === null) {
+                    inFrameSinceMsRef.current = now;
+                  } else if (now - inFrameSinceMsRef.current >= 600) {
+                    wasInFrameRef.current = true;
+                    feedbackAudio.announceInFrame();
+                  }
+                }
+              } else {
+                inFrameSinceMsRef.current = null;
+                if (outOfFrameSinceMsRef.current === null) {
+                  outOfFrameSinceMsRef.current = now;
+                } else if (now - outOfFrameSinceMsRef.current >= 2500) {
+                  wasInFrameRef.current = false;
+                  feedbackAudio.announceOutOfFrame(now);
+                }
+              }
+
               if (result.coachingHint) {
                 showTimedCoaching(result.coachingHint);
               }
@@ -315,12 +342,20 @@ export function CameraStage({
             } else {
               if (ctx) ctx.clearRect(0, 0, cvs.width, cvs.height);
               feedbackAudio.processIssues([], now);
+              inFrameSinceMsRef.current = null;
+              if (outOfFrameSinceMsRef.current === null) {
+                outOfFrameSinceMsRef.current = now;
+              } else if (now - outOfFrameSinceMsRef.current >= 2500) {
+                wasInFrameRef.current = false;
+                feedbackAudio.announceOutOfFrame(now);
+              }
               setFrameResult((prev) => ({
                 ...prev,
                 status: 'setup',
                 visibilityOk: false,
                 issues: [],
-                setupHint: 'Không thấy người trong khung hình. Lùi lại ~2m và đảm bảo đủ ánh sáng.',
+                setupHint:
+                  'Không thấy người trong khung hình. Đặt máy cách 1–1.5m để thấy Vai – Hông – Gối.',
               }));
             }
           } catch (err) {
@@ -424,6 +459,23 @@ export function CameraStage({
         streamRef.current = stream;
         video.srcObject = stream;
         await video.play();
+
+        // Automatically select the widest available field of view (helps in small rooms)
+        try {
+          const track = stream.getVideoTracks()[0];
+          const caps = track?.getCapabilities?.() as { zoom?: { min?: number } } | undefined;
+          if (typeof caps?.zoom?.min === 'number') {
+            track
+              .applyConstraints({
+                advanced: [{ zoom: caps.zoom.min } as unknown as MediaTrackConstraintSet],
+              })
+              .catch(() => {
+                // Ignore unsupported zoom constraint
+              });
+          }
+        } catch {
+          // Ignore browsers without getCapabilities()
+        }
 
         facingModeRef.current = mode;
         setFacingMode(mode);
@@ -711,10 +763,12 @@ export function CameraStage({
                 <div className="max-w-md space-y-1">
                   <p className="text-sm font-bold text-slate-100 sm:text-base">
                     {exercise.id === 'side-plank'
-                      ? 'Đặt điện thoại chính diện cách ~2m để thấy toàn thân'
-                      : 'Đặt điện thoại ngang hông (góc 90°), cách ~2m thấy toàn thân'}
+                      ? 'Đặt máy chính diện cách 1–1.5m (chỉ cần thấy Vai – Hông – Gối)'
+                      : 'Đặt máy cách 1–1.5m góc 90° (chỉ cần thấy Vai – Hông – Gối)'}
                   </p>
-                  <p className="text-xs text-slate-400 sm:text-sm">{exercise.l4l5Warning}</p>
+                  <p className="text-xs text-slate-400 sm:text-sm">
+                    Có thể đeo tai nghe tập không cần nhìn màn hình, hoặc mở trên MacBook đặt ghế để xem to hơn.
+                  </p>
                 </div>
                 <p className="rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-[11px] text-slate-400">
                   Tự mở Toàn màn hình trên điện thoại • AI chạy 100% trên máy
@@ -750,11 +804,11 @@ export function CameraStage({
                     )}
                   </div>
 
-                  {/* Giant Counter readable from 2-3m away */}
+                  {/* Giant Counter readable from 2-3m away (extra large on MacBook fullscreen) */}
                   <div className="inline-flex items-baseline gap-2.5 rounded-2xl border border-white/15 bg-slate-950/75 px-3.5 py-1.5 backdrop-blur-sm">
                     {isRepExercise ? (
                       <>
-                        <span className="tabular-nums text-5xl font-black leading-none text-emerald-400 sm:text-7xl">
+                        <span className="tabular-nums text-5xl font-black leading-none text-emerald-400 sm:text-7xl md:text-8xl">
                           {cleanReps}
                         </span>
                         <div className="text-left leading-tight">
@@ -770,7 +824,7 @@ export function CameraStage({
                       </>
                     ) : (
                       <>
-                        <span className="tabular-nums text-5xl font-black leading-none text-emerald-400 sm:text-7xl">
+                        <span className="tabular-nums text-5xl font-black leading-none text-emerald-400 sm:text-7xl md:text-8xl">
                           {holdSeconds.toFixed(0)}s
                         </span>
                         <span className="text-sm font-semibold text-slate-300">
@@ -875,7 +929,7 @@ export function CameraStage({
             <div className="absolute inset-x-0 bottom-0 space-y-2 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4">
               {primaryIssue ? (
                 <div
-                  className={`pointer-events-none rounded-xl border px-4 py-3 text-center text-base font-extrabold shadow-xl sm:text-xl ${
+                  className={`pointer-events-none rounded-xl border px-4 py-3 text-center text-base font-extrabold shadow-xl sm:text-xl md:text-2xl ${
                     primaryIssue.severity === 'danger'
                       ? 'border-red-300 bg-red-600/95 text-white'
                       : 'border-amber-200 bg-amber-500/95 text-slate-950'
@@ -884,7 +938,7 @@ export function CameraStage({
                   {primaryIssue.label} — {primaryIssue.speech}!
                 </div>
               ) : coachingBanner ? (
-                <div className="pointer-events-none rounded-xl border border-amber-300/80 bg-amber-500/90 px-4 py-2.5 text-center text-sm font-extrabold text-slate-950 shadow-lg sm:text-lg">
+                <div className="pointer-events-none rounded-xl border border-amber-300/80 bg-amber-500/90 px-4 py-2.5 text-center text-sm font-extrabold text-slate-950 shadow-lg sm:text-lg md:text-2xl">
                   {coachingBanner}
                 </div>
               ) : frameResult.setupHint ? (
